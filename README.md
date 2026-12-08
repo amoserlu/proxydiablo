@@ -14,6 +14,7 @@ Proxy Diablo is a localhost-only, human-in-the-loop proxy for PostgreSQL, MySQL/
 - Command output is captured silently and never written to service logs.
 - SQL results support automatic sensitive-column filtering.
 - Results are returned only after an explicit sensitive-data confirmation.
+- Optional **blind mode**: once enabled (from the UI, or by the agent with `proxydiablo blind on`), reads on every profile run unreviewed and return only a row count (see below).
 - Each request executes once. After execution, inputs are locked and only the reviewed output can be sent. Submit a new request to run again.
 - Failed SQL requests offer **Send error + SQL** with an exact preview and sensitive-data confirmation. The CLI returns structured JSON and exits with code 1.
 - **Cancel with explanation** lets the reviewer request a safer or narrower revision.
@@ -153,6 +154,29 @@ proxydiablo pgsql submit "<profile>" "<database>" \
   --description "Return the latest ten order statuses." \
   --sql "SELECT id, status FROM public.orders ORDER BY created_at DESC LIMIT 10;"
 ```
+
+### Blind mode
+
+For autonomous investigations, blind mode can be enabled for 15, 30 or 60 minutes. It covers every profile and database. A human enables it from the **Blind mode** button in the UI, or the agent enables it itself when the user asks it to work in blind mode:
+
+```bash
+proxydiablo blind on [--minutes 15|30|60]   # default 30; {"blind":"on","enabledBy":"cli","expiresAt":"..."}
+proxydiablo blind status                    # {"blind":"off"} or the active window
+proxydiablo blind off
+```
+
+The UI header highlights the active window and shows whether the agent enabled it; the human can disable it at any time. While it is active, the agent runs single read-only statements without approval. It receives only the row count:
+
+```bash
+proxydiablo pgsql blind "<profile>" "<database>" \
+  --description "Hypothesis A: orders without a customer." \
+  --sql "SELECT o.id FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE c.id IS NULL LIMIT 20;"
+# {"status":"blind_result","rowCount":3}
+```
+
+Row values and error messages never leave Proxy Diablo. Failures return only a SQLSTATE code (`{"status":"blind_error","sqlState":"42703"}`) or a fixed reason such as `read_only`, `single_statement_required`, `timeout` or `blind_not_enabled`. Queries run in a read-only transaction with a 30 s timeout. Each one is listed in the UI audit log. To see actual values, use a supervised `submit`.
+
+Blind mode assumes the agent is not malicious. It stops data from reaching the agent by accident, but a determined agent could still infer values from row counts. See [`specs/features/blind-mode.md`](specs/features/blind-mode.md).
 
 The pgAdmin helper defaults to the standard Windows pgAdmin installation. Override it when necessary with `PROXYDIABLO_PGADMIN_PYTHON` and `PROXYDIABLO_PGADMIN_DB`.
 

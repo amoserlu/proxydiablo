@@ -4,8 +4,24 @@ import type { QueryResult } from '../src/shared/types.js';
 import { runMysqlQuery } from './mysql.js';
 import type { ResolvedConnection } from './pgadmin.js';
 
+export interface QueryOptions {
+  /** Server-side statement timeout for read-only queries. */
+  timeoutMs?: number;
+  /** MySQL only: reject chained statements even without parameters. */
+  singleStatement?: boolean;
+}
+
 export async function runQuery(conn: ResolvedConnection, sql: string, readOnly: boolean): Promise<QueryResult> {
   return runQueryWithParams(conn, sql, [], readOnly);
+}
+
+/**
+ * Blind mode: runs one read-only query and returns only how many rows it produced. The rows stay inside
+ * this function and are discarded, so callers cannot receive values, column names or timings.
+ */
+export async function countRows(conn: ResolvedConnection, sql: string, timeoutMs: number): Promise<number> {
+  const result = await runQueryWithParams(conn, sql, [], true, { timeoutMs, singleStatement: true });
+  return Array.isArray(result.rows) ? result.rows.length : 0;
 }
 
 export async function runReadOnlyQuery(
@@ -21,8 +37,10 @@ async function runQueryWithParams(
   sql: string,
   params: unknown[],
   readOnly: boolean,
+  options: QueryOptions = {},
 ): Promise<QueryResult> {
-  if (conn.engine === 'mysql') return runMysqlQuery(conn, sql, params, readOnly);
+  if (conn.engine === 'mysql') return runMysqlQuery(conn, sql, params, readOnly, options);
+  const timeoutMs = validTimeout(options.timeoutMs);
   const client = new pg.Client({
     host: conn.host,
     port: conn.port,
@@ -31,6 +49,8 @@ async function runQueryWithParams(
     password: conn.password,
     ssl: databaseTls(conn),
     connectionTimeoutMillis: conn.connect_timeout ? Number(conn.connect_timeout) * 1000 : 15000,
+    // Client-side backstop in case the server ignores the statement timeout.
+    query_timeout: timeoutMs ? timeoutMs + 5000 : undefined,
   });
 
   const started = Date.now();
@@ -39,6 +59,7 @@ async function runQueryWithParams(
     if (readOnly) {
       await client.query('BEGIN READ ONLY');
       try {
+        if (timeoutMs) await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
         const result = await client.query(sql, params);
         await client.query('COMMIT');
         return normalizePgResult(result, Date.now() - started);
@@ -76,4 +97,11 @@ function pickDisplayResult(results: pg.QueryResult[]): pg.QueryResult {
       rows: [],
     }
   );
+}
+
+/** Only positive integers reach SQL text, so the timeout can never inject a statement. */
+export function validTimeout(timeoutMs: number | undefined): number | undefined {
+  if (timeoutMs === undefined) return undefined;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid statement timeout.');
+  return timeoutMs;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifySql, runsReadOnly } from '../src/shared/sqlClassifier';
+import { classifySql, isSingleStatement, runsReadOnly } from '../src/shared/sqlClassifier';
 
 describe('classifySql', () => {
   it('allows simple reads', () => {
@@ -111,5 +111,33 @@ describe('runsReadOnly', () => {
     expect(runsReadOnly({ detectedClassification: 'ambiguous' })).toBe(false);
     expect(runsReadOnly({ detectedClassification: 'read', readOnlyOverride: false })).toBe(false);
     expect(runsReadOnly({ detectedClassification: 'write', readOnlyOverride: true })).toBe(true);
+  });
+});
+
+describe('isSingleStatement', () => {
+  it('accepts one statement with or without a trailing semicolon', () => {
+    expect(isSingleStatement('select 1')).toBe(true);
+    expect(isSingleStatement('select 1;')).toBe(true);
+    expect(isSingleStatement('select 1;  -- trailing comment')).toBe(true);
+    expect(isSingleStatement('select 1;', 'mysql')).toBe(true);
+  });
+
+  it('ignores semicolons inside strings, comments and dollar quotes', () => {
+    expect(isSingleStatement("select ';' as x")).toBe(true);
+    expect(isSingleStatement('select 1 /* ; */')).toBe(true);
+    expect(isSingleStatement('select $tag$;$tag$')).toBe(true);
+    expect(isSingleStatement("select ';' # ;\n", 'mysql')).toBe(true);
+  });
+
+  it('rejects setup statements and chained statements', () => {
+    expect(isSingleStatement("set statement_timeout = 0; select 1")).toBe(false);
+    expect(isSingleStatement('select 1; select 2')).toBe(false);
+    expect(isSingleStatement('use other; select 1', 'mysql')).toBe(false);
+    expect(isSingleStatement('', 'postgresql')).toBe(false);
+  });
+
+  it('rejects MySQL SQL whose split depends on sql_mode or hides executable comments', () => {
+    expect(isSingleStatement("select 'a\\'; select 2; -- '", 'mysql')).toBe(false);
+    expect(isSingleStatement('select 1 /*! ; select 2 */', 'mysql')).toBe(false);
   });
 });

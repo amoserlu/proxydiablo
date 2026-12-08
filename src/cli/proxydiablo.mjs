@@ -154,6 +154,45 @@ function parsePgsqlSubmit(args) {
   return { profile, database, sql, description, classification: parseClassification(options['--classification']) };
 }
 
+function parseBlind(args) {
+  const { options, positional } = parseOptions(args, new Set(['--sql', '--description', '--desc']));
+  const [profile, database, ...extra] = positional;
+  if (!profile || !database || extra.length) {
+    throw new Error('Usage: proxydiablo pgsql blind <profile> <database> --description "..." --sql "..."');
+  }
+  const sql = options['--sql'] ?? '';
+  const description = options['--description'] ?? options['--desc'] ?? '';
+  if (!sql || !description) throw new Error('--sql and --description are required.');
+  return { profile, database, sql, description };
+}
+
+const BLIND_REASONS = new Set([
+  'blind_not_enabled',
+  'single_statement_required',
+  'read_only',
+  'password_required',
+  'connection_failed',
+  'timeout',
+  'internal_error',
+]);
+
+/** Second allow-list, independent of the server: only an integer, a known reason or a SQLSTATE is printed. */
+function pickBlindOutput(data) {
+  const internal = { status: 'blind_error', reason: 'internal_error' };
+  if (!data || typeof data !== 'object') return internal;
+  if (data.status === 'blind_result') {
+    return Number.isSafeInteger(data.rowCount) && data.rowCount >= 0 ? { status: 'blind_result', rowCount: data.rowCount } : internal;
+  }
+  if (data.status === 'blind_rejected') {
+    return BLIND_REASONS.has(data.reason) ? { status: 'blind_rejected', reason: data.reason } : internal;
+  }
+  if (data.status === 'blind_error') {
+    if (typeof data.sqlState === 'string' && /^[0-9A-Z]{5}$/.test(data.sqlState)) return { status: 'blind_error', sqlState: data.sqlState };
+    if (BLIND_REASONS.has(data.reason)) return { status: 'blind_error', reason: data.reason };
+  }
+  return internal;
+}
+
 function parseCommand(args) {
   const { options, positional } = parseOptions(args, new Set(['--command', '--description', '--desc', '--classification', '--cwd']));
   if (positional.length) throw new Error(`Unknown command arguments: ${positional.join(' ')}`);
@@ -189,6 +228,39 @@ async function pgsqlSubmit(args) {
   await ensureService();
   const response = await request('POST', '/pgsql/submit', parsePgsqlSubmit(args), 1000 * 60 * 60 * 6);
   handleFinalResponse(response.data);
+}
+
+async function pgsqlBlind(args) {
+  await ensureService();
+  const response = await request('POST', '/pgsql/blind', parseBlind(args), 1000 * 60 * 5);
+  const output = pickBlindOutput(response.data);
+  console.log(JSON.stringify(output));
+  if (output.status !== 'blind_result') process.exitCode = 1;
+}
+
+/**
+ * Blind mode switch for every profile and database. The agent runs `blind on` when the user asks it to work
+ * in blind mode; the UI shows the window as enabled by the agent and the human can switch it off at any time.
+ */
+async function blindMode(action, args) {
+  const usage = 'Usage: proxydiablo blind on [--minutes 15|30|60] | off | status';
+  await ensureService();
+  let response;
+  if (action === 'on' || action === 'enable') {
+    const { options, positional } = parseOptions(args, new Set(['--minutes']));
+    if (positional.length) throw new Error(usage);
+    const body = options['--minutes'] === undefined ? {} : { minutes: Number(options['--minutes']) };
+    response = await request('POST', '/blind/enable', body, 1000 * 60);
+  } else if ((action === 'off' || action === 'disable') && !args.length) {
+    response = await request('POST', '/blind/disable', {}, 1000 * 60);
+  } else if (action === 'status' && !args.length) {
+    response = await request('GET', '/blind/status', undefined, 1000 * 60);
+  } else throw new Error(usage);
+  const session = response.data?.blindSession;
+  const lastOff = ['expired', 'ui', 'cli'].includes(response.data?.lastOff) ? response.data.lastOff : undefined;
+  console.log(JSON.stringify(session
+    ? { blind: 'on', enabledBy: session.enabledBy, expiresAt: session.expiresAt }
+    : { blind: 'off', ...(lastOff ? { lastOff } : {}) }));
 }
 
 async function pgsqlInspect(args) {
@@ -397,8 +469,10 @@ async function main() {
   if (sqlGroup && command === 'profiles') return pgsqlProfiles();
   if (sqlGroup && command === 'inspect') return pgsqlInspect(args);
   if (sqlGroup && command === 'submit') return pgsqlSubmit(args);
+  if (sqlGroup && command === 'blind') return pgsqlBlind(args);
+  if (group === 'blind') return blindMode(command, args);
   if (group === 'command') return commandSubmit([command, ...args].filter((value) => value !== undefined));
-  throw new Error('Usage: proxydiablo ui | sql|pgsql <profiles|inspect|submit> | command <options>');
+  throw new Error('Usage: proxydiablo ui | sql|pgsql <profiles|inspect|submit|blind> | blind <on|off|status> | command <options>');
 }
 
 function delay(milliseconds) {
