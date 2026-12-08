@@ -114,6 +114,57 @@ export interface AppStateSnapshot {
   profiles: ProfileSummary[];
   attentionSeq: number;
   attentionTabId?: string;
+  blindSession: BlindSession | null;
+  blindLog: BlindLogEntry[];
+}
+
+/** Who opened the blind window: a human in the UI, or the agent through the CLI. */
+export type BlindEnabledBy = 'ui' | 'cli';
+
+/** How the last blind window ended: it expired, or the human (ui) or the agent (cli) switched it off. */
+export type BlindOffReason = 'expired' | 'ui' | 'cli';
+
+/** A time-limited window in which reads on every profile run unreviewed and return only a row count. */
+export interface BlindSession {
+  enabledAt: string;
+  expiresAt: string;
+  enabledBy: BlindEnabledBy;
+}
+
+export const BLIND_REASONS = [
+  'blind_not_enabled',
+  'single_statement_required',
+  'read_only',
+  'password_required',
+  'connection_failed',
+  'timeout',
+  'internal_error',
+] as const;
+export type BlindReason = typeof BLIND_REASONS[number];
+
+export const BLIND_DURATIONS_MINUTES = [15, 30, 60] as const;
+
+export interface BlindSubmitRequest {
+  profile: string;
+  database: string;
+  sql: string;
+  description: string;
+}
+
+/** Everything blind mode can ever return: an integer, a closed enum or a five-character SQLSTATE. */
+export type BlindResponse =
+  | { status: 'blind_result'; rowCount: number }
+  | { status: 'blind_rejected'; reason: BlindReason }
+  | { status: 'blind_error'; sqlState?: string; reason?: BlindReason };
+
+export interface BlindLogEntry {
+  id: string;
+  at: string;
+  profile: string;
+  database: string;
+  description: string;
+  sql: string;
+  response: BlindResponse;
 }
 
 export interface PgsqlSubmitRequest {

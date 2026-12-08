@@ -98,6 +98,22 @@ export function runsReadOnly(tab: { detectedClassification: SqlClassification; r
   return tab.readOnlyOverride ?? tab.detectedClassification === 'read';
 }
 
+/**
+ * True when the SQL is exactly one statement, with no setup statements before it. Blind mode requires
+ * this so a script cannot change session settings (such as the statement timeout) before its query.
+ * MySQL must agree under every lexing mode, and executable comments never count as a single statement.
+ */
+export function isSingleStatement(sql: string, engine: DatabaseEngine = 'postgresql'): boolean {
+  if (engine !== 'mysql') return splitStatements(stripCommentsAndStrings(sql).trim()).length === 1;
+  for (const singleQuoteBackslash of [true, false]) {
+    for (const doubleQuoteBackslash of [true, false]) {
+      const lexed = stripMysqlCommentsAndStrings(sql, singleQuoteBackslash, doubleQuoteBackslash);
+      if (lexed.executableComment || splitStatements(lexed.text.trim()).length !== 1) return false;
+    }
+  }
+  return true;
+}
+
 export function isWriteLike(classification: SqlClassification): boolean {
   return classification !== 'read';
 }

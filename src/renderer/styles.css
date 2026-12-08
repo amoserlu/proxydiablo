@@ -339,3 +339,24 @@ input:focus, select:focus { border-color: #e01a2b; }
   gap: 4px;
   flex: 1;
 }
+
+.blind-toggle { border-color: rgba(255, 255, 255, .55); background: transparent; color: #fff; display: inline-flex; align-items: center; gap: 6px; }
+.blind-toggle:hover:not(:disabled) { background: rgba(255, 255, 255, .14); }
+.blind-toggle.on { border-color: #fff; background: #fff; color: #e01a2b; font-weight: 700; }
+.blind-modal { overflow: hidden; }
+.blind-explainer { margin: 0; color: #b8aeb0; font-size: 13px; line-height: 1.5; }
+.blind-enable { display: flex; gap: 10px; }
+.blind-enable select:first-child { flex: 1; }
+.blind-sessions { display: flex; flex-direction: column; gap: 8px; }
+.blind-session { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #342c2c; border-radius: 10px; font-size: 13.5px; }
+.blind-session strong { flex: 1; }
+.blind-session button { display: inline-flex; align-items: center; gap: 6px; }
+.blind-dot { width: 8px; height: 8px; border-radius: 50%; background: #e01a2b; animation: pulse 1.4s ease-in-out infinite; }
+.blind-empty { color: #a89b9b; font-size: 13px; }
+.blind-log { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.blind-log-entry { padding: 10px 12px; border: 1px solid #2a2424; border-radius: 10px; background: #0f0d0d; font-size: 13px; }
+.blind-log-head { display: flex; gap: 12px; color: #a89b9b; }
+.blind-log-head .blind-outcome { margin-left: auto; color: #f2eded; font-weight: 600; }
+.blind-outcome.blind_rejected, .blind-outcome.blind_error { color: #ff8a95; }
+.blind-log-description { margin-top: 8px; padding: 10px 12px; }
+.blind-log-entry pre { margin: 6px 0 0; color: #d8caca; font: 12px/1.5 "SFMono-Regular", Consolas, "Liberation Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

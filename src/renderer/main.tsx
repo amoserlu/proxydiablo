@@ -27,22 +27,35 @@ import {
 } from 'lucide-react';
 import type {
   AppStateSnapshot,
+  BlindLogEntry,
+  BlindResponse,
+  BlindSession,
   CommandResult,
   CommandTab,
   DatabaseEngine,
   FilterRule,
   PgsqlTab,
+  ProfileSummary,
   ProxyTab,
 } from '../shared/types';
 import { runsReadOnly } from '../shared/sqlClassifier';
+import { BLIND_DURATIONS_MINUTES } from '../shared/types';
 import { api } from './api';
 import { NotificationToggles } from './notifications';
 import { canEditRequest, canRunRequest } from '../shared/requestLifecycle';
 import './styles.css';
 
 function App() {
-  const [state, setState] = useState<AppStateSnapshot>({ tabs: [], filters: [], profiles: [], attentionSeq: 0 });
+  const [state, setState] = useState<AppStateSnapshot>({
+    tabs: [],
+    filters: [],
+    profiles: [],
+    attentionSeq: 0,
+    blindSession: null,
+    blindLog: [],
+  });
   const [showFilters, setShowFilters] = useState(false);
+  const [showBlind, setShowBlind] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [attentionTabId, setAttentionTabId] = useState<string>();
   const [formattedTabs, setFormattedTabs] = useState<Set<string>>(() => new Set());
@@ -111,6 +124,13 @@ function App() {
         <div className="brand"><span />proxydiablo</div>
         <button className="primary-action" onClick={() => void api.newPgsqlTab()}>
           <Plus size={16} /> New SQL tab
+        </button>
+        <button
+          className={`blind-toggle ${state.blindSession ? 'on' : ''}`}
+          title="Blind mode: unreviewed reads that return only a row count"
+          onClick={() => setShowBlind(true)}
+        >
+          <EyeOff size={16} /> {state.blindSession ? `Blind mode · on${state.blindSession.enabledBy === 'cli' ? ' (agent)' : ''}` : 'Blind mode'}
         </button>
         <NotificationToggles state={state} />
         <button className="header-icon" title="Stop the Proxy Diablo server" onClick={() => setConfirmStop(true)}>
@@ -182,6 +202,14 @@ function App() {
       </main>
 
       {showFilters && <FilterManager filters={state.filters} onClose={() => setShowFilters(false)} />}
+      {showBlind && (
+        <BlindManager
+          profiles={state.profiles}
+          session={state.blindSession}
+          log={state.blindLog}
+          onClose={() => setShowBlind(false)}
+        />
+      )}
     </div>
   );
 }
@@ -1111,6 +1139,103 @@ function FilterManager({ filters, onClose }: { filters: FilterRule[]; onClose():
       </div>
     </div>
   );
+}
+
+function BlindManager({
+  profiles,
+  session,
+  log,
+  onClose,
+}: {
+  profiles: ProfileSummary[];
+  session: BlindSession | null;
+  log: BlindLogEntry[];
+  onClose(): void;
+}) {
+  const [minutes, setMinutes] = useState<number>(BLIND_DURATIONS_MINUTES[1]);
+  const [error, setError] = useState<string>();
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  async function act(action: () => Promise<unknown>) {
+    setError(undefined);
+    try {
+      await action();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <div className="filter-modal blind-modal">
+        <header><h2>Blind mode</h2><button onClick={onClose}>Close</button></header>
+        <p className="blind-explainer">
+          While blind mode is on, the agent can run single read-only queries on every profile and database without your review.
+          It receives only the number of rows, or an error code. Row values and error messages never leave Proxy Diablo.
+          The agent can also switch it on itself with <code>proxydiablo blind on</code> when you ask it to work in blind mode.
+          Use it only with an agent you trust not to infer data on purpose from row counts.
+        </p>
+        <div className="blind-enable">
+          <select value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>
+            {BLIND_DURATIONS_MINUTES.map((value) => <option key={value} value={value}>{value} min</option>)}
+          </select>
+          <button className="primary-action" onClick={() => void act(() => api.enableBlind(minutes))}>
+            {session ? 'Restart' : 'Enable'}
+          </button>
+        </div>
+        {error && <div className="error-text">{error}</div>}
+        <div className="blind-sessions">
+          {!session && <div className="blind-empty">Blind mode is off.</div>}
+          {session && (
+            <div className="blind-session">
+              <span className="blind-dot" />
+              <strong>On for every profile</strong>
+              <span>enabled by {session.enabledBy === 'cli' ? 'the agent' : 'you'}</span>
+              <span>{formatRemaining(Date.parse(session.expiresAt) - now)} left</span>
+              <button onClick={() => void act(() => api.disableBlind())}><Square size={14} /> Disable</button>
+            </div>
+          )}
+        </div>
+        <div className="blind-log">
+          {log.length === 0 && <div className="blind-empty">No blind queries yet.</div>}
+          {log.map((entry) => (
+            <div key={entry.id} className="blind-log-entry">
+              <div className="blind-log-head">
+                <span>{new Date(entry.at).toLocaleTimeString()}</span>
+                <span>{profileLabel(entry.profile, profiles)} / {entry.database}</span>
+                <span className={`blind-outcome ${entry.response.status}`}>{describeBlindResponse(entry.response)}</span>
+              </div>
+              <div className="request-description blind-log-description">
+                <div><strong>What this request does</strong></div>
+                <p>{entry.description}</p>
+              </div>
+              <pre>{entry.sql}</pre>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function profileLabel(selector: string, profiles: ProfileSummary[]): string {
+  return profiles.find((item) => (item.selector ?? item.name) === selector)?.name ?? selector;
+}
+
+function formatRemaining(milliseconds: number): string {
+  const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function describeBlindResponse(response: BlindResponse): string {
+  if (response.status === 'blind_result') return `${response.rowCount} row${response.rowCount === 1 ? '' : 's'}`;
+  if (response.status === 'blind_rejected') return `rejected: ${response.reason}`;
+  return response.sqlState ? `error ${response.sqlState}` : `error: ${response.reason}`;
 }
 
 function formatCell(value: unknown): string {
