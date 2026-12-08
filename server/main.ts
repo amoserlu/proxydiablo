@@ -4,6 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import type {
   ActionClassification,
+  BlindResponse,
+  BlindSubmitRequest,
   CommandResult,
   CommandSubmitRequest,
   FilterRule,
@@ -11,6 +13,8 @@ import type {
   InspectRequest,
   PgsqlSubmitRequest,
 } from '../src/shared/types.js';
+import { BLIND_DURATIONS_MINUTES } from '../src/shared/types.js';
+import { serializeBlindResponse } from './blind.js';
 import { openBrowser } from './browser.js';
 import { watchEnvironments } from './environments.js';
 import { bridgePath, clientDirectory, configDirectory } from './paths.js';
@@ -26,6 +30,8 @@ const browserUrl = process.env.PROXYDIABLO_URL ?? `http://localhost:${port}/`;
 const token = crypto.randomBytes(24).toString('hex');
 const cookieName = 'proxydiablo_session';
 const service = new ProxyService();
+/** Duration of a blind window the agent opens with `proxydiablo blind on` when it passes no --minutes. */
+const DEFAULT_CLI_BLIND_MINUTES = 30;
 const allowedHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`, 'localhost:5173', '127.0.0.1:5173']);
 const allowedOrigins = new Set([
   `http://localhost:${port}`,
@@ -79,6 +85,40 @@ const server = http.createServer(async (request, response) => {
       });
       if (!service.hasUiClients()) openBrowser(browserUrl);
       sendJson(response, 200, { ok: true, data: await submission.response });
+      return;
+    }
+    if (url.pathname === '/pgsql/blind' && request.method === 'POST') {
+      requireCliAuthorization(request);
+      const blindRequest = parseBlindRequest(await readBody(request));
+      // Blind responses never pass through the generic error handler, which would return error.message.
+      let data: BlindResponse;
+      try {
+        data = await service.runBlind(blindRequest);
+      } catch {
+        data = serializeBlindResponse(undefined);
+      }
+      sendJson(response, 200, { ok: true, data: serializeBlindResponse(data) });
+      return;
+    }
+    if (url.pathname === '/blind/enable' && request.method === 'POST') {
+      requireCliAuthorization(request);
+      const body = await readBody(request);
+      const minutes = body.minutes === undefined ? DEFAULT_CLI_BLIND_MINUTES : Number(body.minutes);
+      if (!(BLIND_DURATIONS_MINUTES as readonly number[]).includes(minutes)) {
+        throw new HttpError(400, `minutes must be one of ${BLIND_DURATIONS_MINUTES.join(', ')}`);
+      }
+      sendJson(response, 200, { ok: true, data: { blindSession: service.enableBlind(minutes, 'cli') } });
+      return;
+    }
+    if (url.pathname === '/blind/disable' && request.method === 'POST') {
+      requireCliAuthorization(request);
+      service.disableBlind('cli');
+      sendJson(response, 200, { ok: true, data: { blindSession: null, lastOff: service.blindLastOff() } });
+      return;
+    }
+    if (url.pathname === '/blind/status' && request.method === 'GET') {
+      requireCliAuthorization(request);
+      sendJson(response, 200, { ok: true, data: { blindSession: service.blindStatus(), lastOff: service.blindLastOff() } });
       return;
     }
     if (url.pathname === '/command/submit' && request.method === 'POST') {
@@ -213,6 +253,17 @@ async function handleUiRequest(request: http.IncomingMessage, response: http.Ser
     return;
   }
 
+  if (url.pathname === '/api/blind/enable' && request.method === 'POST') {
+    service.enableBlind(Number(body.minutes), 'ui');
+    sendJson(response, 200, { ok: true });
+    return;
+  }
+  if (url.pathname === '/api/blind/disable' && request.method === 'POST') {
+    service.disableBlind('ui');
+    sendJson(response, 200, { ok: true });
+    return;
+  }
+
   const tabMatch = url.pathname.match(
     /^\/api\/tabs\/([^/]+)(?:\/(active|pgsql|connection|command|classification|run|cancel|revise|release|send-error|read-only|column-filter|password))?$/,
   );
@@ -257,6 +308,19 @@ function parsePgsqlRequest(body: Record<string, unknown>): PgsqlSubmitRequest {
     classification: parseClassification(body.classification),
   };
   if (!request.profile || !request.database || !request.sql || !request.description) {
+    throw new HttpError(400, 'profile, database, sql and description are required');
+  }
+  return request;
+}
+
+function parseBlindRequest(body: Record<string, unknown>): BlindSubmitRequest {
+  const request = {
+    profile: String(body.profile ?? '').trim(),
+    database: String(body.database ?? '').trim(),
+    sql: String(body.sql ?? ''),
+    description: String(body.description ?? '').trim(),
+  };
+  if (!request.profile || !request.database || !request.sql.trim() || !request.description) {
     throw new HttpError(400, 'profile, database, sql and description are required');
   }
   return request;

@@ -60,6 +60,8 @@ export const api = {
   closeTab: (tabId: string) => request('DELETE', tabRoute(tabId), {}),
   saveFilters: (filters: FilterRule[]) => request('PUT', '/api/filters', { filters }),
   quickFilter: (columnName: string) => request('POST', '/api/filters/quick', { columnName }),
+  enableBlind: (minutes: number) => request('POST', '/api/blind/enable', { minutes }),
+  disableBlind: () => request('POST', '/api/blind/disable', {}),
   toggleTabColumnFilter: (tabId: string, columnName: string) =>
     request('POST', tabRoute(tabId, 'column-filter'), { columnName }),
   onState(callback: (state: AppStateSnapshot) => void, onError?: () => void): () => void {

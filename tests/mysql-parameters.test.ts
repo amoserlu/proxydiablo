@@ -32,3 +32,26 @@ it('rolls back and closes a failed prepared query', async () => {
   expect(connection.query).toHaveBeenCalledWith('ROLLBACK');
   expect(connection.end).toHaveBeenCalled();
 });
+it('applies a statement timeout and forbids chained statements for blind counts', async () => {
+  await runMysqlQuery(config, 'SELECT 1', [], true, { timeoutMs: 30000, singleStatement: true });
+  expect(mysql.createConnection).toHaveBeenCalledWith(expect.objectContaining({ multipleStatements: false }));
+  expect(connection.query.mock.calls.map(call => call[0])).toEqual([
+    'SET SESSION TRANSACTION READ ONLY',
+    'SET SESSION max_execution_time = 30000',
+    'START TRANSACTION READ ONLY',
+    { sql: 'SELECT 1', timeout: 35000 },
+    'COMMIT',
+  ]);
+});
+it('falls back to the MariaDB statement timeout', async () => {
+  connection.query.mockImplementation(async (sql: unknown) => {
+    if (sql === 'SET SESSION max_execution_time = 30000') throw new Error('Unknown system variable');
+    return [[], []];
+  });
+  await runMysqlQuery(config, 'SELECT 1', [], true, { timeoutMs: 30000, singleStatement: true });
+  expect(connection.query).toHaveBeenCalledWith('SET SESSION max_statement_time = 30');
+});
+it('rejects a non-integer timeout before connecting', async () => {
+  await expect(runMysqlQuery(config, 'SELECT 1', [], true, { timeoutMs: 1.5 })).rejects.toThrow('Invalid statement timeout.');
+  expect(mysql.createConnection).not.toHaveBeenCalled();
+});
