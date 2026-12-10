@@ -11,8 +11,14 @@ export interface QueryOptions {
   singleStatement?: boolean;
 }
 
-export async function runQuery(conn: ResolvedConnection, sql: string, readOnly: boolean): Promise<QueryResult> {
-  return runQueryWithParams(conn, sql, [], readOnly);
+/** Reviewed SQL. `params` carries bound variable values; without them MySQL keeps multi-statement scripts. */
+export async function runQuery(
+  conn: ResolvedConnection,
+  sql: string,
+  readOnly: boolean,
+  params: unknown[] = [],
+): Promise<QueryResult> {
+  return runQueryWithParams(conn, sql, params, readOnly);
 }
 
 /**

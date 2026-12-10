@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import CodeMirror from '@uiw/react-codemirror';
 import { MySQL, sql } from '@codemirror/lang-sql';
 import { oneDark } from '@codemirror/theme-one-dark';
+import { Decoration, MatchDecorator, ViewPlugin, WidgetType, type DecorationSet, type EditorView, type ViewUpdate } from '@codemirror/view';
 import { format as formatSql } from 'sql-formatter';
 import {
   AlertTriangle,
@@ -14,6 +15,7 @@ import {
   EyeOff,
   FileText,
   Filter,
+  KeyRound,
   Lock,
   LockOpen,
   MessageSquareWarning,
@@ -43,6 +45,7 @@ import { BLIND_DURATIONS_MINUTES } from '../shared/types';
 import { api } from './api';
 import { NotificationToggles } from './notifications';
 import { canEditRequest, canRunRequest } from '../shared/requestLifecycle';
+import { VARIABLE_TOKEN_SOURCE } from '../shared/sqlVariables';
 import './styles.css';
 
 function App() {
@@ -53,9 +56,11 @@ function App() {
     attentionSeq: 0,
     blindSession: null,
     blindLog: [],
+    variables: {},
   });
   const [showFilters, setShowFilters] = useState(false);
   const [showBlind, setShowBlind] = useState(false);
+  const [showVariableValues, setShowVariableValues] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [attentionTabId, setAttentionTabId] = useState<string>();
   const [formattedTabs, setFormattedTabs] = useState<Set<string>>(() => new Set());
@@ -157,6 +162,12 @@ function App() {
         </div>
       )}
 
+      <VariablesPanel
+        state={state}
+        showValues={showVariableValues}
+        onToggleValues={() => setShowVariableValues((value) => !value)}
+      />
+
       <main className="workspace">
         <div className="tab-strip">
           {state.tabs.map((tab) => (
@@ -190,6 +201,8 @@ function App() {
             tab={active}
             profiles={state.profiles}
             filters={state.filters}
+            variableValues={state.variables ?? {}}
+            showVariableValues={showVariableValues}
             showRaw={showRaw}
             onToggleRaw={() => setShowRaw((value) => !value)}
             onOpenFilters={() => setShowFilters(true)}
@@ -448,6 +461,8 @@ function PgsqlPane({
   tab,
   profiles,
   filters,
+  variableValues,
+  showVariableValues,
   showRaw,
   onToggleRaw,
   onOpenFilters,
@@ -455,6 +470,8 @@ function PgsqlPane({
   tab: PgsqlTab;
   profiles: AppStateSnapshot['profiles'];
   filters: FilterRule[];
+  variableValues: Record<string, string>;
+  showVariableValues: boolean;
   showRaw: boolean;
   onToggleRaw(): void;
   onOpenFilters(): void;
@@ -466,6 +483,12 @@ function PgsqlPane({
   const filterExemptColumns = new Set((tab.filterExemptColumns ?? []).map((column) => column.toLowerCase()));
   const connectionMissing = !tab.profile.trim() || !tab.database.trim() || !tab.sql.trim();
   const currentProfileExists = profiles.some((profile) => (profile.selector ?? profile.name) === tab.profile);
+  const missingVariables = (tab.variables ?? []).filter((name) => variableValues[name] === undefined);
+  const revealValues = showVariableValues && Boolean(tab.variables?.length);
+  const variableExtension = useMemo(
+    () => sqlVariableHighlighter(variableValues, revealValues),
+    [variableValues, revealValues],
+  );
 
   return (
     <section className="query-pane">
@@ -506,7 +529,7 @@ function PgsqlPane({
 
       {tab.passwordRequiredFor && <PasswordPrompt tab={tab} />}
 
-      <CommonToolbar tab={tab} actions={actions} runDisabled={connectionMissing}>
+      <CommonToolbar tab={tab} actions={actions} runDisabled={connectionMissing || missingVariables.length > 0 || Boolean(tab.variableError)}>
         <button disabled={!canEditRequest(tab)} onClick={() => void api.updatePgsql(tab.id, formatSqlForEditor(tab.sql, tab.engine))}>
           <AlignLeft size={16} /> Format SQL
         </button>
@@ -519,12 +542,13 @@ function PgsqlPane({
       </CommonToolbar>
 
       <Description tab={tab} />
+      <VariableNote tab={tab} missing={missingVariables} />
       <Editor
-        label="SQL"
-        readOnly={!canEditRequest(tab)}
+        label={revealValues ? 'SQL · showing variable values (read-only)' : 'SQL'}
+        readOnly={!canEditRequest(tab) || revealValues}
         value={tab.sql}
         height={editorHeight}
-        extensions={[sql(tab.engine === 'mysql' ? { dialect: MySQL } : undefined)]}
+        extensions={[sql(tab.engine === 'mysql' ? { dialect: MySQL } : undefined), variableExtension]}
         onChange={(value) => void api.updatePgsql(tab.id, value)}
       />
       <GridResizer height={editorHeight} onResize={setEditorHeight} label="Resize SQL editor and result grid" />
@@ -534,9 +558,159 @@ function PgsqlPane({
         result={visible}
         filteredColumns={filteredColumns}
         filterExemptColumns={filterExemptColumns}
+        variableColumns={new Set(tab.variableColumns ?? [])}
       />
     </section>
   );
+}
+
+/** Session variables: the reviewer types each value once and every request that names it reuses it. */
+function VariablesPanel({ state, showValues, onToggleValues }: { state: AppStateSnapshot; showValues: boolean; onToggleValues(): void }) {
+  const values = state.variables ?? {};
+  const pending = new Set<string>();
+  for (const tab of state.tabs) {
+    if (tab.proxyType !== 'pgsql' || !canEditRequest(tab)) continue;
+    for (const name of tab.variables ?? []) if (values[name] === undefined) pending.add(name);
+  }
+  const referenced = new Set(state.tabs.flatMap((tab) => tab.proxyType === 'pgsql' ? tab.variables ?? [] : []));
+  const names = [...new Set([...pending, ...Object.keys(values).sort(), ...[...referenced].sort()])];
+
+  return (
+    <section className={`variables-panel ${pending.size ? 'has-pending' : ''}`} aria-label="Query variables">
+      <header>
+        <strong><KeyRound size={15} /> Variables</strong>
+        <span className="variables-summary">
+          {names.length === 0
+            ? 'Requests can use {{name}} in SQL. You fill each value here once per session; it is bound as a parameter and never sent to the requester.'
+            : pending.size ? `${pending.size} waiting for a value` : 'All values set · kept in memory for this session only'}
+        </span>
+        {names.length > 0 && (
+          <>
+            <button onClick={onToggleValues}>{showValues ? <EyeOff size={14} /> : <Eye size={14} />} {showValues ? 'Hide values' : 'Show values'}</button>
+            <button disabled={!Object.keys(values).length} onClick={() => {
+              if (window.confirm('Clear every variable value?')) void api.clearVariables();
+            }}><Trash2 size={14} /> Clear all</button>
+          </>
+        )}
+      </header>
+      {names.length > 0 && (
+        <div className="variables-list">
+          {names.map((name) => (
+            <VariableRow key={name} name={name} value={values[name]} pending={pending.has(name)} showValue={showValues} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function VariableRow({ name, value, pending, showValue }: { name: string; value?: string; pending: boolean; showValue: boolean }) {
+  const [draft, setDraft] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState<string>();
+  const hasValue = value !== undefined;
+  const save = async () => {
+    if (!draft) return;
+    try {
+      setError(undefined);
+      await api.setVariable(name, draft);
+      setDraft('');
+      setEditing(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  return (
+    <form
+      className={`variable-row ${pending ? 'pending' : ''} ${hasValue ? 'set' : ''}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <code className="variable-name">{`{{${name}}}`}</code>
+      {hasValue && !editing ? (
+        <>
+          <span className="variable-value">{showValue ? value : '••••••'}</span>
+          <button type="button" onClick={() => { setDraft(value ?? ''); setEditing(true); }}>Edit</button>
+        </>
+      ) : (
+        <>
+          <input
+            autoComplete="off"
+            spellCheck={false}
+            type={showValue ? 'text' : 'password'}
+            value={draft}
+            placeholder={pending ? 'Value needed' : 'Value'}
+            aria-label={`Value for ${name}`}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <button type="submit" disabled={!draft}>Save</button>
+          {editing && <button type="button" onClick={() => { setDraft(''); setEditing(false); }}>Cancel</button>}
+        </>
+      )}
+      <button type="button" title={`Clear ${name}`} disabled={!hasValue} onClick={() => void api.clearVariable(name)}><X size={14} /></button>
+      {error && <span className="error-text">{error}</span>}
+    </form>
+  );
+}
+
+function VariableNote({ tab, missing }: { tab: PgsqlTab; missing: string[] }) {
+  if (tab.variableError) return <div className="variable-note error">Variables: {tab.variableError}</div>;
+  if (!tab.variables?.length) return null;
+  const hashes = tab.variableHashes ? Object.entries(tab.variableHashes).map(([name, hash]) => `${name} ${hash}`).join(' · ') : '';
+  return (
+    <div className={`variable-note ${missing.length && canEditRequest(tab) ? 'missing' : ''}`}>
+      {missing.length && canEditRequest(tab)
+        ? <>Cannot run yet: fill <strong>{missing.join(', ')}</strong> in Variables above.</>
+        : <>Uses {tab.variables.map((name) => `{{${name}}}`).join(', ')}, bound as parameters.</>}
+      {hashes && <small> Ran with {hashes}.</small>}
+    </div>
+  );
+}
+
+class VariableValueWidget extends WidgetType {
+  constructor(readonly name: string, readonly value: string) {
+    super();
+  }
+
+  eq(other: VariableValueWidget): boolean {
+    return other.name === this.name && other.value === this.value;
+  }
+
+  toDOM(): HTMLElement {
+    const element = document.createElement('span');
+    element.className = 'cm-sql-variable cm-sql-variable-value';
+    element.title = `{{${this.name}}}`;
+    element.textContent = `'${this.value}'`;
+    return element;
+  }
+}
+
+/** Highlights {{variables}}; with reveal on, shows their values in place (display only: the SQL keeps the variable). */
+function sqlVariableHighlighter(values: Record<string, string>, reveal: boolean) {
+  const decorator = new MatchDecorator({
+    regexp: new RegExp(VARIABLE_TOKEN_SOURCE, 'g'),
+    decoration: (match) => {
+      const name = match[0].slice(2, -2);
+      const value = values[name];
+      if (reveal && value !== undefined) return Decoration.replace({ widget: new VariableValueWidget(name, value) });
+      return Decoration.mark({
+        class: value === undefined ? 'cm-sql-variable cm-sql-variable-missing' : 'cm-sql-variable',
+        attributes: { title: value === undefined ? 'No value yet: fill it in Variables' : 'Value set in Variables' },
+      });
+    },
+  });
+  return ViewPlugin.fromClass(class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = decorator.createDeco(view);
+    }
+    update(update: ViewUpdate) {
+      this.decorations = decorator.updateDeco(update, this.decorations);
+    }
+  }, { decorations: (plugin) => plugin.decorations });
 }
 
 function CommandPane({ tab }: { tab: CommandTab }) {
@@ -763,11 +937,13 @@ function ResultGrid({
   result,
   filteredColumns,
   filterExemptColumns,
+  variableColumns,
 }: {
   tabId: string;
   result?: { columns: { name: string }[]; rows: Record<string, unknown>[] };
   filteredColumns: Set<string>;
   filterExemptColumns: Set<string>;
+  variableColumns: Set<string>;
 }) {
   const [selection, setSelection] = useState<CellSelection>();
   const [isSelecting, setIsSelecting] = useState(false);
@@ -830,9 +1006,13 @@ function ResultGrid({
               {result.columns.map((column) => {
                 const hidden = filteredColumns.has(column.name);
                 return (
-                  <th key={column.name} className={columnClass(column.name, filteredColumns, filterExemptColumns)}>
+                  <th
+                    key={column.name}
+                    className={[columnClass(column.name, filteredColumns, filterExemptColumns), variableColumns.has(column.name) ? 'variable-column' : ''].filter(Boolean).join(' ')}
+                    title={variableColumns.has(column.name) ? 'Holds a variable value: hidden automatically. Showing it sends the value to the requester.' : undefined}
+                  >
                     <div className="column-head">
-                      <span>{column.name}</span>
+                      <span>{variableColumns.has(column.name) && <KeyRound size={12} />} {column.name}</span>
                       <div className="column-actions">
                         <button
                           title={filteredColumns.has(column.name) ? 'Toggle global exact filter off' : 'Add global exact filter'}
@@ -861,7 +1041,11 @@ function ResultGrid({
                   return (
                     <td
                       key={column.name}
-                      className={[columnClass(column.name, filteredColumns, filterExemptColumns), selected ? 'selected-cell' : ''].filter(Boolean).join(' ')}
+                      className={[
+                        columnClass(column.name, filteredColumns, filterExemptColumns),
+                        variableColumns.has(column.name) ? 'variable-column' : '',
+                        selected ? 'selected-cell' : '',
+                      ].filter(Boolean).join(' ')}
                       onMouseDown={(event) => {
                         if (event.button !== 0) return;
                         event.preventDefault();
@@ -1248,7 +1432,13 @@ function formatCell(value: unknown): string {
 function formatSqlForEditor(value: string, engine: DatabaseEngine = 'postgresql'): string {
   if (!value.trim()) return value;
   try {
-    return formatSql(value, { language: engine === 'mysql' ? 'mysql' : 'postgresql', keywordCase: 'preserve', linesBetweenQueries: 1 });
+    return formatSql(value, {
+      language: engine === 'mysql' ? 'mysql' : 'postgresql',
+      keywordCase: 'preserve',
+      linesBetweenQueries: 1,
+      // Keep {{variables}} intact instead of failing or splitting the braces.
+      paramTypes: { custom: [{ regex: VARIABLE_TOKEN_SOURCE }] },
+    });
   } catch {
     return value;
   }

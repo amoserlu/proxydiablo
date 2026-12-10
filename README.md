@@ -14,6 +14,7 @@ Proxy Diablo is a localhost-only, human-in-the-loop proxy for PostgreSQL, MySQL/
 - Command output is captured silently and never written to service logs.
 - SQL results support automatic sensitive-column filtering.
 - Results are returned only after an explicit sensitive-data confirmation.
+- SQL can name `{{variables}}`, such as a person's email, that the reviewer fills once per session in the UI. They run as bound parameters and their values are never sent to the requester.
 - Optional **blind mode**: once enabled (from the UI, or by the agent with `proxydiablo blind on`), reads on every profile run unreviewed and return only a row count (see below).
 - Each request executes once. After execution, inputs are locked and only the reviewed output can be sent. Submit a new request to run again.
 - Failed SQL requests offer **Send error + SQL** with an exact preview and sensitive-data confirmation. The CLI returns structured JSON and exits with code 1.
@@ -155,6 +156,31 @@ proxydiablo pgsql submit "<profile>" "<database>" \
   --sql "SELECT id, status FROM public.orders ORDER BY created_at DESC LIMIT 10;"
 ```
 
+### Variables: values only the reviewer sees
+
+When a query must filter by personal data the agent should not see, such as a teacher's email, the agent writes a `{{variable}}` where the value goes. Names use `[a-z_][a-z0-9_]*`.
+
+```bash
+proxydiablo pgsql submit "<profile>" "<database>" \
+  --classification read \
+  --description "Find the teacher whose email is {{teacher_email}} and list their schools." \
+  --sql "SELECT t.id, t.school_id FROM teachers t WHERE lower(t.email) = lower({{teacher_email}});"
+```
+
+- The **Variables** bar under the header lists every variable the open requests use. Type each value once: later requests that name the same variable reuse it. You can edit or clear a variable, or clear them all. Values stay in server memory for this session only, never on disk or in logs.
+- The SQL tab highlights variables. **Show values** shows them substituted, read-only; they are hidden by default. **Run** stays disabled, and the tab names the variable, until every variable has a value.
+- Values are never concatenated into the SQL. Each `{{name}}` becomes a bind parameter: `$1` in PostgreSQL, reused for repeated names, or `?` in MySQL. Classification and the read-only transaction are worked out on that parameterised SQL. The SQL you approve is exactly what the agent sent.
+- Variables can only stand for values: not table or column names, and not parts of an identifier. SQL with variables must be a single statement and must not mix in other `$1` or `?` placeholders. A `{{…}}` inside a quoted string, quoted identifier or comment is rejected when the request is submitted.
+- Responses carry variable names (`"variables": ["teacher_email"]`) but never their values or the substituted SQL. Errors return the template SQL, and any database error text that repeats a value shows `{{name}}` instead. Result columns with a cell holding a variable's value are hidden in that tab and marked, so the value is not released unless you show the column again.
+- The request keeps the template SQL plus a short hash of each value (`sha256:ab12…`), never the value.
+- Blind queries cannot use variables (see below).
+- The agent can see which variables exist and clear them, but cannot set them:
+
+```bash
+proxydiablo vars list            # {"variables":[{"name":"teacher_email","hasValue":true}]}
+proxydiablo vars clear [name]    # one variable, or all of them
+```
+
 ### Blind mode
 
 For autonomous investigations, blind mode can be enabled for 15, 30 or 60 minutes. It covers every profile and database. A human enables it from the **Blind mode** button in the UI, or the agent enables it itself when the user asks it to work in blind mode:
@@ -173,6 +199,8 @@ proxydiablo pgsql blind "<profile>" "<database>" \
   --sql "SELECT o.id FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE c.id IS NULL LIMIT 20;"
 # {"status":"blind_result","rowCount":3}
 ```
+
+Blind queries cannot use `{{variables}}`: any SQL that contains one returns `{"status":"blind_rejected","reason":"variables_not_allowed"}` and does not run, even if the variable has a value. Use a supervised `submit` for queries that need one.
 
 Row values and error messages never leave Proxy Diablo. Failures return only a SQLSTATE code (`{"status":"blind_error","sqlState":"42703"}`) or a fixed reason such as `read_only`, `single_statement_required`, `timeout` or `blind_not_enabled`. Queries run in a read-only transaction with a 30 s timeout. Each one is listed in the UI audit log. To see actual values, use a supervised `submit`.
 

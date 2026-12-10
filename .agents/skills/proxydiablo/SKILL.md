@@ -55,6 +55,23 @@ proxydiablo pgsql submit "<pgadmin profile>" "<database>" \
   --sql "select id, status from public.orders order by created_at desc limit 10;"
 ```
 
+### Personal values: use `{{variables}}`
+
+When a query must filter by a value you do not know or should not see, such as a person's email or name, write a `{{variable}}` in its place. Do not write a placeholder like `<TEACHER_EMAIL>` for the user to edit by hand. The user fills each variable once per session in the UI, and every later query that names it reuses the value. You never receive it.
+
+```bash
+proxydiablo pgsql submit "<profile>" "<database>" \
+  --classification read \
+  --description "Find the teacher whose email is {{teacher_email}}. PASS: one row." \
+  --sql "select id, school_id from teachers where lower(email) = lower({{teacher_email}});"
+```
+
+- Names use lowercase letters, digits and underscores (`teacher_email`, `school_name`). Reuse the same name for the same value across queries.
+- Use variables only where a value goes. Never put one inside quotes (`'{{x}}'`), inside a comment, or in place of a table or column name. Use a single statement, with no `SET` before it, and no other `$1` or `?` placeholders. The proxy rejects anything else.
+- Say in `--description` what each variable should contain.
+- Responses list variable names (`"variables": ["teacher_email"]`), never values. Do not try to recover a value. Do not select the column you filter on: cells that repeat a value are hidden from the output anyway.
+- `proxydiablo vars list` shows which variables have a value. `proxydiablo vars clear [name]` clears one or all. You cannot set values.
+
 ### Blind mode (row counts only)
 
 Blind mode is one switch for every profile and database. When the user tells you to use blind mode, enable it yourself and then test hypotheses with `blind` instead of `submit`. Do not enable it unless the user asked for blind mode.
@@ -74,6 +91,7 @@ proxydiablo pgsql blind "<profile>" "<database>" \
 ```
 
 - Write `--description` as for `submit`: why you run the query, the hypothesis and what PASS/FAIL looks like. The user reads it in the blind mode audit log.
+- Never use `{{variables}}` in blind queries: they are rejected with `variables_not_allowed`. A query that needs a personal value goes through a supervised `submit`.
 - Send exactly one read statement with no `SET`/`USE` before it. Use filtered `SELECT`s, not `COUNT(*)`, which always returns one row.
 - Failures return only a SQLSTATE code (for example `42703`, undefined column). Check names with `inspect` instead of expecting a message.
 - `blind_not_enabled`: run `proxydiablo blind status`. `lastOff: "expired"` → run `blind on` again and continue. `lastOff: "ui"` → the user switched it off: do not re-enable it; ask, or use `submit`. `password_required`: the password must first be entered through a supervised request.

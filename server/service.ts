@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { canEditRequest, canRunRequest } from '../src/shared/requestLifecycle.js';
 import { applyFilters, toggleExactFilter, toggleTabColumnFilter } from '../src/shared/filters.js';
+import { bindSqlVariables, classifyTemplate, inspectSqlVariables, isVariableName } from '../src/shared/sqlVariables.js';
 import { classifySql, isSingleStatement, runsReadOnly } from '../src/shared/sqlClassifier.js';
 import {
   BLIND_DURATIONS_MINUTES,
@@ -16,12 +17,14 @@ import {
   type CommandResult,
   type CommandSubmitRequest,
   type CommandTab,
+  type DatabaseEngine,
   type FilterRule,
   type PgsqlSubmitRequest,
   type PgsqlTab,
   type ProfileSummary,
   type ProxyResponse,
   type ProxyTab,
+  type VariableStatus,
 } from '../src/shared/types.js';
 import { BLIND_TIMEOUT_MS, blindErrorResponse, blindRejected, serializeBlindResponse } from './blind.js';
 import { passwordPromptReason, profileEngine, setSessionPassword } from './environments.js';
@@ -29,6 +32,7 @@ import { listProfiles, resolveConnection } from './pgadmin.js';
 import { inspectStructure } from './pgsql.js';
 import { countRows, runQuery } from './queryRunner.js';
 import { loadFilters, saveFilters } from './store.js';
+import { findVariableColumns, maskVariableValues, variableHash } from './variables.js';
 
 export class DoubleConfirmationRequiredError extends Error {
   constructor() {
@@ -51,6 +55,15 @@ interface ActiveBlindSession {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** The request uses variables that have no value yet. Carries names only. */
+export class VariablesRequiredError extends Error {
+  constructor(readonly names: string[]) {
+    super(`variables_required: ${names.join(', ')}`);
+  }
+}
+
+export class InvalidVariableError extends Error {}
+
 type CommandInstructionWithoutSeq =
   | Omit<Extract<CommandInstruction, { type: 'run' }>, 'seq'>
   | Omit<Extract<CommandInstruction, { type: 'cancelled' }>, 'seq'>
@@ -65,6 +78,8 @@ export class ProxyService {
   private attentionSeq = 0;
   private attentionTabId: string | undefined;
   private profiles: ProfileSummary[] = [];
+  /** Reviewer-typed variable values. Memory only: never persisted, logged or sent to a requester. */
+  private variableValues = new Map<string, string>();
   private uiClients = 0;
   private readonly listeners = new Set<(state: AppStateSnapshot) => void>();
   private readonly pgsqlWaiters = new Map<string, (response: ProxyResponse) => void>();
@@ -85,6 +100,7 @@ export class ProxyService {
       attentionTabId: this.attentionTabId,
       blindSession: this.blindStatus(),
       blindLog: this.blindLog,
+      variables: Object.fromEntries(this.variableValues),
     };
   }
 
@@ -134,7 +150,7 @@ export class ProxyService {
       source: request ? 'codex' : 'manual',
       status: request ? 'waiting_user' : 'draft',
       classification: request?.classification ?? 'read',
-      detectedClassification: classifySql(sql, engine),
+      ...sqlAnalysis(sql, engine),
       createdAt: new Date().toISOString(),
     };
     this.addTab(tab, Boolean(request));
@@ -196,7 +212,7 @@ export class ProxyService {
     if (!tab || !canEditRequest(tab)) return;
     this.updateTab(tabId, {
       sql,
-      detectedClassification: classifySql(sql, tab.engine),
+      ...sqlAnalysis(sql, tab.engine),
       // A read-only choice was made for the old SQL; new SQL starts from detection again.
       readOnlyOverride: sql === tab.sql ? tab.readOnlyOverride : undefined,
       status: tab.status === 'waiting_user' ? 'waiting_user' : 'draft',
@@ -210,13 +226,13 @@ export class ProxyService {
     const tab = this.getTab(tabId, 'pgsql');
     if (!tab || !canEditRequest(tab)) return;
     const engine = profileEngine(profile);
-    const detectedClassification = classifySql(tab.sql, engine);
+    const analysis = sqlAnalysis(tab.sql, engine);
     this.updateTab(tabId, {
       profile,
       database,
       engine,
-      detectedClassification,
-      readOnlyOverride: detectedClassification === tab.detectedClassification ? tab.readOnlyOverride : undefined,
+      ...analysis,
+      readOnlyOverride: analysis.detectedClassification === tab.detectedClassification ? tab.readOnlyOverride : undefined,
       title: database || profile || 'New SQL request',
       passwordRequiredFor: undefined,
       error: undefined,
@@ -266,12 +282,33 @@ export class ProxyService {
       this.updateTab(tabId, { status: 'error', error: 'Profile, database and SQL are required.' });
       return;
     }
-    this.updateTab(tabId, { status: 'running', error: undefined });
+    if (tab.variableError) throw new InvalidVariableError(tab.variableError);
+    const missing = (tab.variables ?? []).filter((name) => !this.variableValues.has(name));
+    if (missing.length) throw new VariablesRequiredError(missing);
+    const boundValues = Object.fromEntries((tab.variables ?? []).map((name) => [name, this.variableValues.get(name)!]));
+    const bound = bindSqlVariables(tab.sql, tab.engine, boundValues);
+    const variableHashes = bound.names.length
+      ? Object.fromEntries(bound.names.map((name) => [name, variableHash(boundValues[name])]))
+      : undefined;
+    this.updateTab(tabId, { status: 'running', error: undefined, variableHashes });
     try {
       const connection = await resolveConnection(tab.profile, tab.database);
-      const result = await runQuery(connection, tab.sql, runsReadOnly(tab));
+      const result = await runQuery(connection, bound.text, runsReadOnly(tab), bound.params);
       const current = this.getTab(tabId, 'pgsql');
-      if (current?.status === 'running') this.updateTab(tabId, { status: 'executed', result, error: undefined });
+      if (current?.status === 'running') {
+        // Cells that repeat a variable's value are hidden in this tab; the reviewer can show them again.
+        const variableColumns = findVariableColumns(result, boundValues);
+        const filterHiddenColumns = [...new Set([...(current.filterHiddenColumns ?? []), ...variableColumns])];
+        const filterExemptColumns = (current.filterExemptColumns ?? []).filter((column) => !variableColumns.includes(column));
+        this.updateTab(tabId, {
+          status: 'executed',
+          result,
+          error: undefined,
+          variableColumns: variableColumns.length ? variableColumns : undefined,
+          filterHiddenColumns,
+          filterExemptColumns,
+        });
+      }
     } catch (error) {
       const current = this.getTab(tabId, 'pgsql');
       if (current?.status !== 'running') return;
@@ -286,7 +323,8 @@ export class ProxyService {
         });
         return;
       }
-      const message = safeError(error);
+      // Database errors can quote a bound value back (for example a duplicate key); mask it as {{name}}.
+      const message = maskVariableValues(safeError(error), boundValues);
       this.updateTab(tabId, { status: 'error', error: message });
     }
   }
@@ -348,7 +386,13 @@ export class ProxyService {
     if (tab.proxyType === 'pgsql') {
       if (!tab.filtered) return;
       this.updateTab(tabId, { status: 'released', releasedAt: new Date().toISOString() });
-      this.finishPgsql(tabId, { status: 'released', tabId, proxyType: 'pgsql', result: tab.filtered });
+      this.finishPgsql(tabId, {
+        status: 'released',
+        tabId,
+        proxyType: 'pgsql',
+        result: tab.filtered,
+        ...(tab.variables?.length ? { variables: tab.variables } : {}),
+      });
       return;
     }
 
@@ -365,7 +409,16 @@ export class ProxyService {
     const error = tab.error;
     this.updateTab(tabId, { status: 'error_sent', releasedAt: new Date().toISOString() });
     if (tab.proxyType === 'command') this.issueCommandInstruction(tabId, { type: 'error', error });
-    else this.finishPgsql(tabId, { status: 'error', tabId, proxyType: 'pgsql', error, sql: tab.sql });
+    else {
+      this.finishPgsql(tabId, {
+        status: 'error',
+        tabId,
+        proxyType: 'pgsql',
+        error,
+        sql: tab.sql,
+        ...(tab.variables?.length ? { variables: tab.variables } : {}),
+      });
+    }
   }
 
   /** Cancels every open request so waiting agents hear about it before the server stops. */
@@ -418,6 +471,28 @@ export class ProxyService {
   }
 
   inspect = inspectStructure;
+
+  /** Sets a variable for this session. Only the UI may call this: requesters can list and clear, never set. */
+  setVariable(name: string, value: string): void {
+    if (!isVariableName(name)) throw new InvalidVariableError('Variable names use lowercase letters, digits and underscores, starting with a letter or underscore.');
+    if (!value) throw new InvalidVariableError('A variable value cannot be empty; clear the variable instead.');
+    this.variableValues.set(name, value);
+    this.broadcast();
+  }
+
+  /** Clears one variable, or all of them without a name. */
+  clearVariables(name?: string): void {
+    if (name === undefined) this.variableValues.clear();
+    else this.variableValues.delete(name);
+    this.broadcast();
+  }
+
+  /** Every variable that has a value or appears in an open request, without values. */
+  listVariables(): VariableStatus[] {
+    const names = new Set(this.variableValues.keys());
+    for (const tab of this.tabs) if (tab.proxyType === 'pgsql') for (const name of tab.variables ?? []) names.add(name);
+    return [...names].sort().map((name) => ({ name, hasValue: this.variableValues.has(name) }));
+  }
 
   /**
    * Opens a time-limited blind window for every profile and database. A human enables it from the UI, or the
@@ -487,6 +562,10 @@ export class ProxyService {
     const { profile, database, sql } = request;
     if (!this.isBlindActive()) return blindRejected('blind_not_enabled');
     const engine = profileEngine(profile);
+    // Variable values are for reviewed requests only: a blind query never runs with them, so any
+    // {{variable}}, even a malformed one, is rejected before anything else.
+    const variables = inspectSqlVariables(sql, engine);
+    if (variables.names.length || variables.error) return blindRejected('variables_not_allowed');
     if (!isSingleStatement(sql, engine)) return blindRejected('single_statement_required');
     if (classifySql(sql, engine) !== 'read') return blindRejected('read_only');
 
@@ -536,9 +615,13 @@ export class ProxyService {
     const tab = this.getTab(tabId, 'pgsql');
     if (!tab) return;
     const engine = profileEngine(tab.profile);
-    const detectedClassification = classifySql(tab.sql, engine);
-    if (engine !== (tab.engine ?? 'postgresql') || detectedClassification !== tab.detectedClassification) {
-      this.updateTab(tabId, { engine, detectedClassification, readOnlyOverride: undefined });
+    const analysis = sqlAnalysis(tab.sql, engine);
+    if (
+      engine !== (tab.engine ?? 'postgresql')
+      || analysis.detectedClassification !== tab.detectedClassification
+      || analysis.variableError !== tab.variableError
+    ) {
+      this.updateTab(tabId, { engine, ...analysis, readOnlyOverride: undefined });
     }
   }
 
@@ -609,6 +692,16 @@ export class ProxyService {
 export function requiresDoubleConfirmation(tab: ProxyTab): boolean {
   return tab.classification === 'write'
     || (tab.proxyType === 'pgsql' && (tab.detectedClassification !== 'read' || !runsReadOnly(tab)));
+}
+
+/** Classification of the SQL as it runs (variables as bind placeholders) and the variables it uses. */
+function sqlAnalysis(sql: string, engine: DatabaseEngine | undefined): Pick<PgsqlTab, 'detectedClassification' | 'variables' | 'variableError'> {
+  const { names, error } = inspectSqlVariables(sql, engine);
+  return {
+    detectedClassification: classifyTemplate(sql, engine),
+    variables: names.length ? names : undefined,
+    variableError: error,
+  };
 }
 
 function normalizeCommandResult(result: CommandResult): CommandResult {
