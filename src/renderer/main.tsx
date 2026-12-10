@@ -572,12 +572,6 @@ function VariablesPanel({ state, showValues, onToggleValues }: { state: AppState
     if (tab.proxyType !== 'pgsql' || !canEditRequest(tab)) continue;
     for (const name of tab.variables ?? []) if (values[name] === undefined) pending.add(name);
   }
-  // A blind query waits for values too: its rejection names them, so they show here as pending.
-  const recentBlind = Date.now() - 30 * 60_000;
-  for (const entry of state.blindLog ?? []) {
-    if (Date.parse(entry.at) < recentBlind || entry.response.status !== 'blind_rejected') continue;
-    for (const name of entry.response.variables ?? []) if (values[name] === undefined) pending.add(name);
-  }
   const referenced = new Set(state.tabs.flatMap((tab) => tab.proxyType === 'pgsql' ? tab.variables ?? [] : []));
   const names = [...new Set([...pending, ...Object.keys(values).sort(), ...[...referenced].sort()])];
 
@@ -1405,11 +1399,6 @@ function BlindManager({
                 <p>{entry.description}</p>
               </div>
               <pre>{entry.sql}</pre>
-              {entry.variableHashes && (
-                <small className="blind-log-hashes">
-                  Ran with {Object.entries(entry.variableHashes).map(([name, hash]) => `${name} ${hash}`).join(' · ')}
-                </small>
-              )}
             </div>
           ))}
         </div>
@@ -1429,9 +1418,7 @@ function formatRemaining(milliseconds: number): string {
 
 function describeBlindResponse(response: BlindResponse): string {
   if (response.status === 'blind_result') return `${response.rowCount} row${response.rowCount === 1 ? '' : 's'}`;
-  if (response.status === 'blind_rejected') {
-    return response.variables?.length ? `waiting for ${response.variables.join(', ')} (fill in Variables)` : `rejected: ${response.reason}`;
-  }
+  if (response.status === 'blind_rejected') return `rejected: ${response.reason}`;
   return response.sqlState ? `error ${response.sqlState}` : `error: ${response.reason}`;
 }
 

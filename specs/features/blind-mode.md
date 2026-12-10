@@ -66,18 +66,11 @@ Responses are built from an allow-list. Nothing is filtered out by a deny-list.
 - The CLI applies the same allow-list again before printing.
 
 ## Reasons
-`blind_not_enabled`, `single_statement_required`, `read_only`, `password_required`, `connection_failed`, `timeout`, `internal_error`, `variables_required`, `invalid_variables`.
+`blind_not_enabled`, `single_statement_required`, `read_only`, `password_required`, `connection_failed`, `timeout`, `internal_error`, `variables_not_allowed`.
 
 ## Variables
-- Blind SQL may use `{{variables}}` (see `query-variables.md`). They are bound as parameters before the single-statement and read checks.
-- A variable without a value in the session returns `{ status: 'blind_rejected', reason: 'variables_required', variables: [names] }`. This is the only shape with a list, and each entry must be a valid variable name. Blind mode never waits for a value. The UI shows the names as pending in the Variables bar for 30 minutes.
-- Invalid variable syntax (inside quotes or comments, in an identifier position, or mixed with other placeholders) returns `invalid_variables`.
-- Audit log entries keep the template SQL and `variableHashes` (`sha256:` plus 12 hex digits), never the value.
-
-## UI
-- A header button opens the blind mode panel. While the window is active, the button is highlighted and marked `(agent)` if the agent enabled it.
-- The panel enables blind mode for a duration and shows the active window with who enabled it, a countdown and a Disable button.
-- It also shows an audit log of the latest 200 blind requests: time, profile, database, description, SQL, and the serialized response.
+- Blind SQL cannot use `{{variables}}` (see `query-variables.md`). Their values are for reviewed requests only.
+- Any SQL that contains a variable, valid or malformed, returns `{ status: 'blind_rejected', reason: 'variables_not_allowed' }`. This check runs right after the blind window check, before any other gate, and nothing runs. That holds even when the variable has a value in the session.
 
 ## Acceptance
 - Without an active window, every blind request returns `blind_not_enabled` and no query runs.

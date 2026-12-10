@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../server/pgadmin', () => ({ listProfiles: vi.fn(), resolveConnection: vi.fn(async () => ({ name: 'fixture' })) }));
 vi.mock('../server/queryRunner', () => ({ runQuery: vi.fn(), runReadOnlyQuery: vi.fn(), countRows: vi.fn() }));
 
-import { serializeBlindResponse } from '../server/blind';
 import { countRows, runQuery } from '../server/queryRunner';
 import { ProxyService, VariablesRequiredError } from '../server/service';
 import type { PgsqlTab } from '../src/shared/types';
@@ -127,53 +126,17 @@ describe('ProxyService variables', () => {
 });
 
 describe('blind mode with variables', () => {
-  const blindRequest = { profile: 'fixture', database: 'app', sql: TEMPLATE, description: 'Count the teacher rows.' };
-
-  it('runs only once every variable has a value, and reports missing names only', async () => {
+  it.each([
+    'select id from teachers where email = {{teacher_email}}',
+    "select id from teachers where email = '{{teacher_email}}'",
+    'select id from teachers where email = {{ teacher_email }}',
+  ])('rejects %s without running it, even when the value is set', async (sql) => {
     const service = new ProxyService();
     service.enableBlind(30, 'ui');
-    await expect(service.runBlind(blindRequest)).resolves.toEqual({
-      status: 'blind_rejected',
-      reason: 'variables_required',
-      variables: ['teacher_email'],
-    });
-    expect(countRows).not.toHaveBeenCalled();
-
-    vi.mocked(countRows).mockResolvedValueOnce(1);
     service.setVariable('teacher_email', SECRET);
-    const response = await service.runBlind(blindRequest);
-    expect(response).toEqual({ status: 'blind_result', rowCount: 1 });
-    expect(countRows).toHaveBeenCalledWith(
-      expect.anything(),
-      'select id, email from teachers where lower(email) = lower($1) or alias = $1',
-      expect.any(Number),
-      [SECRET],
-    );
-
-    // The audit log keeps the template and a hash, never the value.
-    const [ran, waited] = service.snapshot().blindLog;
-    expect(ran).toMatchObject({ sql: TEMPLATE, variableHashes: { teacher_email: expect.stringMatching(/^sha256:[0-9a-f]{12}$/) } });
-    expect(waited.variableHashes).toBeUndefined();
+    await expect(service.runBlind({ profile: 'fixture', database: 'app', sql, description: 'Count the teacher rows.' }))
+      .resolves.toEqual({ status: 'blind_rejected', reason: 'variables_not_allowed' });
+    expect(countRows).not.toHaveBeenCalled();
     expect(requesterView(service.snapshot().blindLog)).not.toContain(SECRET);
-  });
-
-  it('rejects SQL with a variable in a literal without running it', async () => {
-    const service = new ProxyService();
-    service.enableBlind(30, 'ui');
-    service.setVariable('teacher_email', SECRET);
-    await expect(service.runBlind({ ...blindRequest, sql: "select 1 where '{{teacher_email}}' = ''" }))
-      .resolves.toEqual({ status: 'blind_rejected', reason: 'invalid_variables' });
-    expect(countRows).not.toHaveBeenCalled();
-  });
-
-  it('lets only valid names through the blind allow-list', () => {
-    expect(serializeBlindResponse({ status: 'blind_rejected', reason: 'variables_required', variables: ['a', 'b_2'] }))
-      .toEqual({ status: 'blind_rejected', reason: 'variables_required', variables: ['a', 'b_2'] });
-    for (const variables of [[SECRET], [], 'a', undefined]) {
-      expect(serializeBlindResponse({ status: 'blind_rejected', reason: 'variables_required', variables }))
-        .toEqual({ status: 'blind_error', reason: 'internal_error' });
-    }
-    expect(serializeBlindResponse({ status: 'blind_rejected', reason: 'read_only', variables: ['a'] }))
-      .toEqual({ status: 'blind_error', reason: 'internal_error' });
   });
 });

@@ -91,7 +91,7 @@ proxydiablo pgsql blind "<profile>" "<database>" \
 ```
 
 - Write `--description` as for `submit`: why you run the query, the hypothesis and what PASS/FAIL looks like. The user reads it in the blind mode audit log.
-- `{{variables}}` work in blind queries only once the user has filled them. `variables_required` lists the names that still need a value: ask the user to fill them in the Variables bar, or submit a supervised query that uses them, then retry.
+- Never use `{{variables}}` in blind queries: they are rejected with `variables_not_allowed`. A query that needs a personal value goes through a supervised `submit`.
 - Send exactly one read statement with no `SET`/`USE` before it. Use filtered `SELECT`s, not `COUNT(*)`, which always returns one row.
 - Failures return only a SQLSTATE code (for example `42703`, undefined column). Check names with `inspect` instead of expecting a message.
 - `blind_not_enabled`: run `proxydiablo blind status`. `lastOff: "expired"` → run `blind on` again and continue. `lastOff: "ui"` → the user switched it off: do not re-enable it; ask, or use `submit`. `password_required`: the password must first be entered through a supervised request.

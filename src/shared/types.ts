@@ -149,8 +149,7 @@ export const BLIND_REASONS = [
   'connection_failed',
   'timeout',
   'internal_error',
-  'variables_required',
-  'invalid_variables',
+  'variables_not_allowed',
 ] as const;
 export type BlindReason = typeof BLIND_REASONS[number];
 
@@ -166,7 +165,7 @@ export interface BlindSubmitRequest {
 /** Everything blind mode can ever return: an integer, a closed enum or a five-character SQLSTATE. */
 export type BlindResponse =
   | { status: 'blind_result'; rowCount: number }
-  | { status: 'blind_rejected'; reason: BlindReason; variables?: string[] }
+  | { status: 'blind_rejected'; reason: BlindReason }
   | { status: 'blind_error'; sqlState?: string; reason?: BlindReason };
 
 export interface BlindLogEntry {
@@ -175,10 +174,7 @@ export interface BlindLogEntry {
   profile: string;
   database: string;
   description: string;
-  /** The SQL as the agent sent it: `{{variables}}` stay as names. */
   sql: string;
-  /** Short hashes of the variable values the query ran with; never the values. */
-  variableHashes?: Record<string, string>;
   response: BlindResponse;
 }
 

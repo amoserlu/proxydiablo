@@ -383,4 +383,3 @@ input:focus, select:focus { border-color: #e01a2b; }
 .cm-sql-variable-value { padding: 0 2px; }
 .result-grid th.variable-column { box-shadow: inset 0 -2px 0 #f0b35a; }
 .result-grid td.variable-column { outline: 1px dashed rgba(240, 179, 90, .6); outline-offset: -2px; }
-.blind-log-hashes { display: block; margin-top: 6px; color: #a89b9b; font-size: 12px; }

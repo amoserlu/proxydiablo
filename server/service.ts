@@ -541,11 +541,10 @@ export class ProxyService {
    */
   async runBlind(request: BlindSubmitRequest): Promise<BlindResponse> {
     let response: BlindResponse;
-    let variableHashes: Record<string, string> | undefined;
     try {
       // One blind query at a time per profile, so an unattended investigation cannot pile load on a database.
       const previous = this.blindQueues.get(request.profile) ?? Promise.resolve();
-      const run = previous.then(() => this.executeBlind(request, (hashes) => { variableHashes = hashes; }));
+      const run = previous.then(() => this.executeBlind(request));
       const settled = run.catch(() => undefined);
       this.blindQueues.set(request.profile, settled);
       void settled.then(() => {
@@ -555,40 +554,25 @@ export class ProxyService {
     } catch {
       response = serializeBlindResponse(undefined);
     }
-    this.recordBlind(request, response, variableHashes);
+    this.recordBlind(request, response);
     return response;
   }
 
-  private async executeBlind(
-    request: BlindSubmitRequest,
-    recordHashes: (hashes: Record<string, string>) => void,
-  ): Promise<BlindResponse> {
-    const { profile, database } = request;
+  private async executeBlind(request: BlindSubmitRequest): Promise<BlindResponse> {
+    const { profile, database, sql } = request;
     if (!this.isBlindActive()) return blindRejected('blind_not_enabled');
     const engine = profileEngine(profile);
-
-    // Variables run only with values the reviewer already gave in this session; nobody is asked mid-query.
-    let bound: ReturnType<typeof bindSqlVariables>;
-    try {
-      bound = bindSqlVariables(request.sql, engine);
-    } catch {
-      return blindRejected('invalid_variables');
-    }
-    const missing = bound.names.filter((name) => !this.variableValues.has(name));
-    if (missing.length) return { status: 'blind_rejected', reason: 'variables_required', variables: missing };
-    if (bound.names.length) {
-      const values = Object.fromEntries(bound.names.map((name) => [name, this.variableValues.get(name)!]));
-      bound = bindSqlVariables(request.sql, engine, values);
-      recordHashes(Object.fromEntries(bound.names.map((name) => [name, variableHash(values[name])])));
-    }
-    const sql = bound.text;
+    // Variable values are for reviewed requests only: a blind query never runs with them, so any
+    // {{variable}}, even a malformed one, is rejected before anything else.
+    const variables = inspectSqlVariables(sql, engine);
+    if (variables.names.length || variables.error) return blindRejected('variables_not_allowed');
     if (!isSingleStatement(sql, engine)) return blindRejected('single_statement_required');
     if (classifySql(sql, engine) !== 'read') return blindRejected('read_only');
 
     let rowCount: number;
     try {
       const connection = await resolveConnection(profile, database);
-      rowCount = await countRows(connection, sql, BLIND_TIMEOUT_MS, bound.params);
+      rowCount = await countRows(connection, sql, BLIND_TIMEOUT_MS);
     } catch (error) {
       if (!this.isBlindActive()) return blindRejected('blind_not_enabled');
       if (passwordPromptReason(profile, error)) return { status: 'blind_error', reason: 'password_required' };
@@ -612,7 +596,7 @@ export class ProxyService {
   }
 
   /** The audit log keeps the request and the already-serialized response; rows never exist here. */
-  private recordBlind(request: BlindSubmitRequest, response: BlindResponse, variableHashes?: Record<string, string>): void {
+  private recordBlind(request: BlindSubmitRequest, response: BlindResponse): void {
     const entry: BlindLogEntry = {
       id: this.makeId('blind'),
       at: new Date().toISOString(),
@@ -620,7 +604,6 @@ export class ProxyService {
       database: request.database,
       description: request.description,
       sql: request.sql,
-      ...(variableHashes ? { variableHashes } : {}),
       response,
     };
     this.blindLog = [entry, ...this.blindLog].slice(0, BLIND_LOG_LIMIT);
