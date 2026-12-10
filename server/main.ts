@@ -16,12 +16,15 @@ import type {
 import { BLIND_DURATIONS_MINUTES } from '../src/shared/types.js';
 import { serializeBlindResponse } from './blind.js';
 import { openBrowser } from './browser.js';
-import { watchEnvironments } from './environments.js';
+import { inspectSqlVariables, isVariableName } from '../src/shared/sqlVariables.js';
+import { profileEngine, watchEnvironments } from './environments.js';
 import { bridgePath, clientDirectory, configDirectory } from './paths.js';
 import {
   DoubleConfirmationRequiredError,
+  InvalidVariableError,
   ProxyService,
   SensitiveOutputConfirmationRequiredError,
+  VariablesRequiredError,
 } from './service.js';
 
 const port = Number(process.env.PROXYDIABLO_PORT ?? 17871);
@@ -121,6 +124,21 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 200, { ok: true, data: { blindSession: service.blindStatus(), lastOff: service.blindLastOff() } });
       return;
     }
+    // Requesters may see which variables exist and clear them, but never read or set a value.
+    if (url.pathname === '/vars' && request.method === 'GET') {
+      requireCliAuthorization(request);
+      sendJson(response, 200, { ok: true, data: { variables: service.listVariables() } });
+      return;
+    }
+    if (url.pathname === '/vars/clear' && request.method === 'POST') {
+      requireCliAuthorization(request);
+      const body = await readBody(request);
+      const name = body.name === undefined || body.name === null ? undefined : String(body.name);
+      if (name !== undefined && !isVariableName(name)) throw new HttpError(400, 'invalid variable name');
+      service.clearVariables(name);
+      sendJson(response, 200, { ok: true, data: { variables: service.listVariables() } });
+      return;
+    }
     if (url.pathname === '/command/submit' && request.method === 'POST') {
       requireCliAuthorization(request);
       const tab = service.createCommandTab(parseCommandRequest(await readBody(request)));
@@ -149,9 +167,11 @@ const server = http.createServer(async (request, response) => {
   } catch (error) {
     const status = error instanceof HttpError
       ? error.status
-      : error instanceof DoubleConfirmationRequiredError || error instanceof SensitiveOutputConfirmationRequiredError
+      : error instanceof DoubleConfirmationRequiredError
+        || error instanceof SensitiveOutputConfirmationRequiredError
+        || error instanceof VariablesRequiredError
         ? 409
-        : 500;
+        : error instanceof InvalidVariableError ? 400 : 500;
     sendJson(response, status, { ok: false, error: safeError(error) });
   }
 });
@@ -263,6 +283,22 @@ async function handleUiRequest(request: http.IncomingMessage, response: http.Ser
     sendJson(response, 200, { ok: true });
     return;
   }
+  if (url.pathname === '/api/variables' && request.method === 'DELETE') {
+    service.clearVariables();
+    sendJson(response, 200, { ok: true });
+    return;
+  }
+  const variableMatch = url.pathname.match(/^\/api\/variables\/([^/]+)$/);
+  if (variableMatch) {
+    const name = decodeURIComponent(variableMatch[1]);
+    if (request.method === 'PUT') {
+      if (typeof body.value !== 'string') throw new HttpError(400, 'value must be a string');
+      service.setVariable(name, body.value);
+    } else if (request.method === 'DELETE') service.clearVariables(name);
+    else throw new HttpError(404, 'not_found');
+    sendJson(response, 200, { ok: true });
+    return;
+  }
 
   const tabMatch = url.pathname.match(
     /^\/api\/tabs\/([^/]+)(?:\/(active|pgsql|connection|command|classification|run|cancel|revise|release|send-error|read-only|column-filter|password))?$/,
@@ -310,6 +346,8 @@ function parsePgsqlRequest(body: Record<string, unknown>): PgsqlSubmitRequest {
   if (!request.profile || !request.database || !request.sql || !request.description) {
     throw new HttpError(400, 'profile, database, sql and description are required');
   }
+  const variableError = inspectSqlVariables(request.sql, profileEngine(request.profile)).error;
+  if (variableError) throw new HttpError(400, variableError);
   return request;
 }
 

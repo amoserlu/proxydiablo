@@ -22,7 +22,7 @@ button:disabled { cursor: default; opacity: .4; }
   width: 100vw;
   height: 100vh;
   display: grid;
-  grid-template-rows: 64px minmax(0, 1fr);
+  grid-template-rows: 64px auto minmax(0, 1fr);
   background: #0b0a0a;
   overflow: hidden;
 }
@@ -360,3 +360,27 @@ input:focus, select:focus { border-color: #e01a2b; }
 .blind-outcome.blind_rejected, .blind-outcome.blind_error { color: #ff8a95; }
 .blind-log-description { margin-top: 8px; padding: 10px 12px; }
 .blind-log-entry pre { margin: 6px 0 0; color: #d8caca; font: 12px/1.5 "SFMono-Regular", Consolas, "Liberation Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Session variables: amber marks values the reviewer supplies, distinct from red write/filter warnings. */
+.variables-panel { padding: 8px 18px; border-bottom: 1px solid #2a2424; background: #110f0f; font-size: 13px; }
+.variables-panel.has-pending { background: rgba(240, 179, 90, .08); }
+.variables-panel header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.variables-panel header strong { display: inline-flex; align-items: center; gap: 6px; color: #f0b35a; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.variables-summary { flex: 1; min-width: 200px; color: #a89b9b; }
+.variables-panel button { height: 28px; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; border: 1px solid #342c2c; border-radius: 8px; background: #1a1616; color: #f2eded; font-size: 12.5px; }
+.variables-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; max-height: 140px; overflow: auto; }
+.variable-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid #342c2c; border-radius: 10px; background: #141212; }
+.variable-row.pending { border-color: rgba(240, 179, 90, .7); box-shadow: 0 0 0 1px rgba(240, 179, 90, .25); }
+.variable-row input { width: 220px; height: 28px; padding: 0 8px; border: 1px solid #342c2c; border-radius: 7px; background: #0b0a0a; color: #f2eded; }
+.variable-name { color: #f0b35a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.variable-value { max-width: 260px; overflow: hidden; color: #d8caca; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.variable-note { padding: 8px 12px; border: 1px solid #342c2c; border-radius: 9px; color: #d8caca; font-size: 13px; }
+.variable-note.missing { border-color: rgba(240, 179, 90, .7); background: rgba(240, 179, 90, .1); color: #f0c98a; }
+.variable-note.error { border-color: rgba(224, 26, 43, .5); background: rgba(224, 26, 43, .1); color: #ff8a95; }
+.variable-note small { color: #a89b9b; }
+.cm-sql-variable { border-radius: 4px; background: rgba(240, 179, 90, .18); color: #f0c98a; box-shadow: inset 0 0 0 1px rgba(240, 179, 90, .45); }
+.cm-sql-variable-missing { background: rgba(240, 179, 90, .08); box-shadow: none; outline: 1px dashed rgba(240, 179, 90, .8); outline-offset: -1px; }
+.cm-sql-variable-value { padding: 0 2px; }
+.result-grid th.variable-column { box-shadow: inset 0 -2px 0 #f0b35a; }
+.result-grid td.variable-column { outline: 1px dashed rgba(240, 179, 90, .6); outline-offset: -2px; }
+.blind-log-hashes { display: block; margin-top: 6px; color: #a89b9b; font-size: 12px; }

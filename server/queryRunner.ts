@@ -11,16 +11,22 @@ export interface QueryOptions {
   singleStatement?: boolean;
 }
 
-export async function runQuery(conn: ResolvedConnection, sql: string, readOnly: boolean): Promise<QueryResult> {
-  return runQueryWithParams(conn, sql, [], readOnly);
+/** Reviewed SQL. `params` carries bound variable values; without them MySQL keeps multi-statement scripts. */
+export async function runQuery(
+  conn: ResolvedConnection,
+  sql: string,
+  readOnly: boolean,
+  params: unknown[] = [],
+): Promise<QueryResult> {
+  return runQueryWithParams(conn, sql, params, readOnly);
 }
 
 /**
  * Blind mode: runs one read-only query and returns only how many rows it produced. The rows stay inside
  * this function and are discarded, so callers cannot receive values, column names or timings.
  */
-export async function countRows(conn: ResolvedConnection, sql: string, timeoutMs: number): Promise<number> {
-  const result = await runQueryWithParams(conn, sql, [], true, { timeoutMs, singleStatement: true });
+export async function countRows(conn: ResolvedConnection, sql: string, timeoutMs: number, params: unknown[] = []): Promise<number> {
+  const result = await runQueryWithParams(conn, sql, params, true, { timeoutMs, singleStatement: true });
   return Array.isArray(result.rows) ? result.rows.length : 0;
 }
 

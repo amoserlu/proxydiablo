@@ -174,6 +174,8 @@ const BLIND_REASONS = new Set([
   'connection_failed',
   'timeout',
   'internal_error',
+  'variables_required',
+  'invalid_variables',
 ]);
 
 /** Second allow-list, independent of the server: only an integer, a known reason or a SQLSTATE is printed. */
@@ -184,6 +186,11 @@ function pickBlindOutput(data) {
     return Number.isSafeInteger(data.rowCount) && data.rowCount >= 0 ? { status: 'blind_result', rowCount: data.rowCount } : internal;
   }
   if (data.status === 'blind_rejected') {
+    if (data.reason === 'variables_required') {
+      const names = Array.isArray(data.variables) ? data.variables : [];
+      const valid = names.length > 0 && names.length <= 32 && names.every((name) => typeof name === 'string' && /^[a-z_][a-z0-9_]{0,63}$/.test(name));
+      return valid ? { status: 'blind_rejected', reason: 'variables_required', variables: [...names] } : internal;
+    }
     return BLIND_REASONS.has(data.reason) ? { status: 'blind_rejected', reason: data.reason } : internal;
   }
   if (data.status === 'blind_error') {
@@ -272,6 +279,21 @@ async function pgsqlInspect(args) {
 async function pgsqlProfiles() {
   await ensureService();
   const response = await request('GET', '/pgsql/profiles', undefined, 1000 * 60);
+  console.log(JSON.stringify(response.data, null, 2));
+}
+
+// Variable values are typed by the reviewer in the UI only: there is deliberately no `vars set`.
+async function varsList(args) {
+  if (args.length) throw new Error('Usage: proxydiablo vars list');
+  await ensureService();
+  const response = await request('GET', '/vars', undefined, 10000);
+  console.log(JSON.stringify(response.data, null, 2));
+}
+
+async function varsClear(args) {
+  if (args.length > 1) throw new Error('Usage: proxydiablo vars clear [name]');
+  await ensureService();
+  const response = await request('POST', '/vars/clear', args.length ? { name: args[0] } : {}, 10000);
   console.log(JSON.stringify(response.data, null, 2));
 }
 
@@ -471,8 +493,10 @@ async function main() {
   if (sqlGroup && command === 'submit') return pgsqlSubmit(args);
   if (sqlGroup && command === 'blind') return pgsqlBlind(args);
   if (group === 'blind') return blindMode(command, args);
+  if (group === 'vars' && command === 'list') return varsList(args);
+  if (group === 'vars' && command === 'clear') return varsClear(args);
   if (group === 'command') return commandSubmit([command, ...args].filter((value) => value !== undefined));
-  throw new Error('Usage: proxydiablo ui | sql|pgsql <profiles|inspect|submit|blind> | blind <on|off|status> | command <options>');
+  throw new Error('Usage: proxydiablo ui | sql|pgsql <profiles|inspect|submit|blind> | blind <on|off|status> | vars <list|clear [name]> | command <options>');
 }
 
 function delay(milliseconds) {

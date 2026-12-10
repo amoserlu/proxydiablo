@@ -85,6 +85,14 @@ export interface PgsqlTab extends BaseProxyTab {
   readOnlyOverride?: boolean;
   passwordRequiredFor?: string;
   requesterDisconnected?: boolean;
+  /** `{{name}}` variables in the SQL, in order of first appearance. */
+  variables?: string[];
+  /** Why the SQL's variables cannot be bound; the request cannot run until it is fixed. */
+  variableError?: string;
+  /** Short hashes of the values bound at execution, so a run can be identified without keeping the value. */
+  variableHashes?: Record<string, string>;
+  /** Result columns with a cell that holds a variable's value; hidden in this tab unless the reviewer shows them. */
+  variableColumns?: string[];
 }
 
 export interface CommandResult {
@@ -116,6 +124,8 @@ export interface AppStateSnapshot {
   attentionTabId?: string;
   blindSession: BlindSession | null;
   blindLog: BlindLogEntry[];
+  /** Variable values typed by the reviewer for this session. Only the UI receives them. */
+  variables: Record<string, string>;
 }
 
 /** Who opened the blind window: a human in the UI, or the agent through the CLI. */
@@ -139,6 +149,8 @@ export const BLIND_REASONS = [
   'connection_failed',
   'timeout',
   'internal_error',
+  'variables_required',
+  'invalid_variables',
 ] as const;
 export type BlindReason = typeof BLIND_REASONS[number];
 
@@ -154,7 +166,7 @@ export interface BlindSubmitRequest {
 /** Everything blind mode can ever return: an integer, a closed enum or a five-character SQLSTATE. */
 export type BlindResponse =
   | { status: 'blind_result'; rowCount: number }
-  | { status: 'blind_rejected'; reason: BlindReason }
+  | { status: 'blind_rejected'; reason: BlindReason; variables?: string[] }
   | { status: 'blind_error'; sqlState?: string; reason?: BlindReason };
 
 export interface BlindLogEntry {
@@ -163,8 +175,16 @@ export interface BlindLogEntry {
   profile: string;
   database: string;
   description: string;
+  /** The SQL as the agent sent it: `{{variables}}` stay as names. */
   sql: string;
+  /** Short hashes of the variable values the query ran with; never the values. */
+  variableHashes?: Record<string, string>;
   response: BlindResponse;
+}
+
+export interface VariableStatus {
+  name: string;
+  hasValue: boolean;
 }
 
 export interface PgsqlSubmitRequest {
@@ -185,10 +205,10 @@ export interface CommandSubmitRequest {
 export type ReleasedResult = FilteredResult | CommandResult;
 
 export type ProxyResponse =
-  | { status: 'released'; tabId: string; proxyType: ProxyKind; result: ReleasedResult }
+  | { status: 'released'; tabId: string; proxyType: ProxyKind; result: ReleasedResult; variables?: string[] }
   | { status: 'cancelled'; tabId: string; proxyType: ProxyKind }
   | { status: 'revision_requested'; tabId: string; proxyType: ProxyKind; explanation: string }
-  | { status: 'error'; tabId: string; proxyType: 'pgsql'; error: string; sql: string }
+  | { status: 'error'; tabId: string; proxyType: 'pgsql'; error: string; sql: string; variables?: string[] }
   | { status: 'error'; tabId: string; proxyType: 'command'; error: string };
 
 export type CommandInstruction =
