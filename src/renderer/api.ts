@@ -64,6 +64,10 @@ export const api = {
   disableBlind: () => request('POST', '/api/blind/disable', {}),
   confirmBlindRequest: (id: string) => request('POST', `/api/blind/requests/${encodeURIComponent(id)}/confirm`, {}),
   declineBlindRequest: (id: string) => request('POST', `/api/blind/requests/${encodeURIComponent(id)}/decline`, {}),
+  setVariable: (name: string, value: string) =>
+    request('PUT', `/api/variables/${encodeURIComponent(name)}`, { value }),
+  clearVariable: (name: string) => request('DELETE', `/api/variables/${encodeURIComponent(name)}`, {}),
+  clearVariables: () => request('DELETE', '/api/variables', {}),
   toggleTabColumnFilter: (tabId: string, columnName: string) =>
     request('POST', tabRoute(tabId, 'column-filter'), { columnName }),
   onState(callback: (state: AppStateSnapshot) => void, onError?: () => void): () => void {

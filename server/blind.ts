@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { isVariableName } from '../src/shared/sqlVariables.js';
 import { BLIND_REASONS, type BlindReason, type BlindResponse } from '../src/shared/types.js';
 
 /** Server-side statement timeout for blind queries. */
@@ -7,6 +8,7 @@ export const BLIND_TIMEOUT_MS = 30_000;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 const STATUSES = new Set(['blind_result', 'blind_rejected', 'blind_error']);
 const REASONS = new Set<string>(BLIND_REASONS);
+const MAX_VARIABLE_NAMES = 32;
 
 /** MySQL ER_QUERY_TIMEOUT (max_execution_time) and MariaDB ER_STATEMENT_TIMEOUT (max_statement_time). */
 const MYSQL_TIMEOUT_ERRNOS = new Set([3024, 1969]);
@@ -51,7 +53,7 @@ export function serializeBlindResponse(value: unknown): BlindResponse {
   if (typeof status !== 'string' || !STATUSES.has(status)) return internalError();
 
   const allowedKeys = status === 'blind_result' ? ['status', 'rowCount']
-    : status === 'blind_rejected' ? ['status', 'reason']
+    : status === 'blind_rejected' ? (input.reason === 'variables_required' ? ['status', 'reason', 'variables'] : ['status', 'reason'])
       : ['status', 'sqlState', 'reason'];
   if (Object.keys(input).some((key) => !allowedKeys.includes(key) || (input[key] === undefined && key !== 'status'))) {
     return internalError();
@@ -64,6 +66,13 @@ export function serializeBlindResponse(value: unknown): BlindResponse {
   }
   if (status === 'blind_rejected') {
     if (!isReason(input.reason)) return internalError();
+    if (input.reason === 'variables_required') {
+      // Names only: each must be a valid variable name, so no value can ride along.
+      const names = input.variables;
+      if (!Array.isArray(names) || !names.length || names.length > MAX_VARIABLE_NAMES) return internalError();
+      if (!names.every((name) => typeof name === 'string' && isVariableName(name))) return internalError();
+      return { status: 'blind_rejected', reason: 'variables_required', variables: names.map(String) };
+    }
     return { status: 'blind_rejected', reason: input.reason };
   }
 
