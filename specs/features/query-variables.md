@@ -29,10 +29,13 @@ Let an agent filter by personal data it must not see, such as a teacher's email,
 - Released, error, cancelled and revision responses never contain a value or the substituted SQL. Released and error responses add `variables: [names]`. Error responses carry the template SQL.
 - Database error text that repeats a value, in any letter case, has it replaced with `{{name}}`.
 - Result columns with a cell equal to a value are hidden in the tab and marked, case-insensitively and ignoring surrounding spaces. So are cells that contain a value of 6 or more characters. The reviewer can show such a column again with the eye toggle.
-- Each run records `variableHashes` (`sha256:` plus the first 12 hex digits) on the tab, and in the blind audit log, next to the template SQL.
+- Each run records `variableHashes` (`sha256:` plus the first 12 hex digits) on the tab, next to the template SQL.
+
+## Blind mode
+- Blind queries cannot use variables. Any `{{…}}` returns `blind_rejected` / `variables_not_allowed` and nothing runs, even when the value is set.
 
 ## UI
-- A Variables bar under the header lists every variable used by an open request, every variable with a value, and blind requests from the last 30 minutes that are waiting for one. Values are masked unless **Show values** is on.
+- A Variables bar under the header lists every variable used by an open request and every variable with a value. Values are masked unless **Show values** is on.
 - Each variable can be set, edited or cleared. **Clear all** clears every value after a confirmation.
 - SQL tabs highlight variables. With **Show values** on, the editor shows the values substituted, read-only.
 - **Run** is disabled while a variable has no value or the variables are invalid. The tab names what is missing.
@@ -43,7 +46,8 @@ Let an agent filter by personal data it must not see, such as a teacher's email,
 
 ## Acceptance
 - `select … where email = {{teacher_email}} or alt = {{teacher_email}}` runs as `$1 … $1` in PostgreSQL and `? … ?` with the value twice in MySQL. A value such as `x'); drop table users; --` is a parameter and changes nothing.
-- No CLI or API response contains the value when the request is released, errors, is cancelled or runs blind.
+- No CLI or API response contains the value when the request is released, errors or is cancelled.
+- A blind query with `{{x}}` returns `variables_not_allowed` and does not run.
 - Run is refused with `variables_required: <names>` until every variable has a value.
-- The tab and the blind audit log keep the template and a hash, not the value.
+- The tab keeps the template and a hash, not the value.
 - `'{{x}}'` and `-- {{x}}` are rejected.

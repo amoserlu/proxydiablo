@@ -174,8 +174,7 @@ const BLIND_REASONS = new Set([
   'connection_failed',
   'timeout',
   'internal_error',
-  'variables_required',
-  'invalid_variables',
+  'variables_not_allowed',
 ]);
 
 /** Second allow-list, independent of the server: only an integer, a known reason or a SQLSTATE is printed. */
@@ -186,11 +185,6 @@ function pickBlindOutput(data) {
     return Number.isSafeInteger(data.rowCount) && data.rowCount >= 0 ? { status: 'blind_result', rowCount: data.rowCount } : internal;
   }
   if (data.status === 'blind_rejected') {
-    if (data.reason === 'variables_required') {
-      const names = Array.isArray(data.variables) ? data.variables : [];
-      const valid = names.length > 0 && names.length <= 32 && names.every((name) => typeof name === 'string' && /^[a-z_][a-z0-9_]{0,63}$/.test(name));
-      return valid ? { status: 'blind_rejected', reason: 'variables_required', variables: [...names] } : internal;
-    }
     return BLIND_REASONS.has(data.reason) ? { status: 'blind_rejected', reason: data.reason } : internal;
   }
   if (data.status === 'blind_error') {

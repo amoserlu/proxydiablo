@@ -190,7 +190,7 @@ describe('blind SQL gate', () => {
     const response = await service.runBlind(request);
     expect(response).toStrictEqual({ status: 'blind_result', rowCount: 3 });
     expect(Object.keys(response)).toEqual(['status', 'rowCount']);
-    expect(countRows).toHaveBeenCalledWith({ name: 'fixture' }, request.sql, BLIND_TIMEOUT_MS, []);
+    expect(countRows).toHaveBeenCalledWith({ name: 'fixture' }, request.sql, BLIND_TIMEOUT_MS);
   });
 });
 
