@@ -4,6 +4,7 @@ import { databaseTls } from './dbTls.js';
 import type { ExecuteValues, FieldPacket } from 'mysql2';
 import type { InspectRequest, InspectResult, QueryResult } from '../src/shared/types.js';
 import type { ResolvedConnection } from './pgadmin.js';
+import type { QueryOptions } from './queryRunner.js';
 
 const SYSTEM_SCHEMAS = "('information_schema', 'mysql', 'performance_schema', 'sys')";
 
@@ -12,8 +13,11 @@ export async function runMysqlQuery(
   sql: string,
   params: unknown[],
   readOnly: boolean,
+  options: QueryOptions = {},
 ): Promise<QueryResult> {
   const started = Date.now();
+  const timeoutMs = options.timeoutMs;
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) throw new Error('Invalid statement timeout.');
   const ssl = databaseTls(conn);
   const verifiedHost = ssl && ssl.verifyIdentity ? conn.tlsServerName ?? conn.host : conn.host;
   const connection = await mysql.createConnection({
@@ -30,7 +34,7 @@ export async function runMysqlQuery(
     ssl: ssl ? { rejectUnauthorized: ssl.rejectUnauthorized, verifyIdentity: ssl.verifyIdentity, ca: ssl.ca as string | undefined } : undefined,
     connectTimeout: conn.connect_timeout ? Number(conn.connect_timeout) * 1000 : 15000,
     // Reviewed scripts may chain setup statements before the query, as they can with PostgreSQL.
-    multipleStatements: params.length === 0,
+    multipleStatements: params.length === 0 && !options.singleStatement,
     // Return values as stored instead of converting them through the local timezone or a JS number.
     dateStrings: true,
     supportBigNumbers: true,
@@ -41,11 +45,16 @@ export async function runMysqlQuery(
 
   // Introspection binds values on the server: text interpolation is unsafe under
   // NO_BACKSLASH_ESCAPES. Reviewed scripts without parameters keep multi-statement support.
-  const execute = () => (params.length ? connection.execute(sql, params as ExecuteValues) : connection.query(sql));
+  const execute = () => {
+    if (params.length) return connection.execute(sql, params as ExecuteValues);
+    // Client-side backstop in case the server ignores the statement timeout.
+    return timeoutMs ? connection.query({ sql, timeout: timeoutMs + 5000 }) : connection.query(sql);
+  };
   try {
     if (readOnly) {
       // The session setting keeps statements read-only even if something ends the transaction early.
       await connection.query('SET SESSION TRANSACTION READ ONLY');
+      if (timeoutMs) await setMysqlStatementTimeout(connection, timeoutMs);
       await connection.query('START TRANSACTION READ ONLY');
       try {
         const [rows, fields] = await execute();
@@ -60,6 +69,15 @@ export async function runMysqlQuery(
     return normalizeMysqlResult(rows, fields, Date.now() - started);
   } finally {
     await connection.end().catch(() => connection.destroy());
+  }
+}
+
+/** MySQL uses max_execution_time (ms); MariaDB uses max_statement_time (seconds). */
+async function setMysqlStatementTimeout(connection: mysql.Connection, timeoutMs: number): Promise<void> {
+  try {
+    await connection.query(`SET SESSION max_execution_time = ${timeoutMs}`);
+  } catch {
+    await connection.query(`SET SESSION max_statement_time = ${timeoutMs / 1000}`).catch(() => undefined);
   }
 }
 

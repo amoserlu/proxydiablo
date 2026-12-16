@@ -55,6 +55,32 @@ proxydiablo pgsql submit "<pgadmin profile>" "<database>" \
   --sql "select id, status from public.orders order by created_at desc limit 10;"
 ```
 
+### Blind mode (row counts only)
+
+Blind mode is one switch for every profile and database. When the user tells you to use blind mode, ask for it with `blind on` and then test hypotheses with `blind` instead of `submit`. Do not ask for it unless the user asked for blind mode.
+
+`blind on` waits until the user confirms or declines the request in the Proxy Diablo UI, which shows the duration. It prints `"request":"confirmed"` with the open window, or `"declined"`/`"cancelled"` and exits 1. If declined, do not ask again on your own: ask the user, or use `submit`.
+
+```bash
+proxydiablo blind on [--minutes 15|30|60]   # default 30; waits for the user
+proxydiablo blind status
+proxydiablo blind off                       # when you are done
+```
+
+Blind queries run without approval and return only the number of rows:
+
+```bash
+proxydiablo pgsql blind "<profile>" "<database>" \
+  --description "Hypothesis A: orders without a customer." \
+  --sql "select o.id from orders o left join customers c on c.id = o.customer_id where c.id is null limit 20;"
+```
+
+- Write `--description` as for `submit`: why you run the query, the hypothesis and what PASS/FAIL looks like. The user reads it in the blind mode audit log.
+- Send exactly one read statement with no `SET`/`USE` before it. Use filtered `SELECT`s, not `COUNT(*)`, which always returns one row.
+- Failures return only a SQLSTATE code (for example `42703`, undefined column). Check names with `inspect` instead of expecting a message.
+- `blind_not_enabled`: run `proxydiablo blind status`. `lastOff: "expired"` → run `blind on` again (the user confirms it again) and continue. `lastOff: "ui"` → the user switched it off: `blind on` is refused with `blind_off_by_human` until the user switches it on in the UI; ask, or use `submit`. `password_required`: the password must first be entered through a supervised request.
+- Use blind mode to narrow down a cause. Do not use it to reconstruct values. When you need actual values, escalate to a supervised `submit`.
+
 Submit a local command and wait for human action:
 
 ```bash

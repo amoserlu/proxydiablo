@@ -1,25 +1,35 @@
 import crypto from 'node:crypto';
 import { canEditRequest, canRunRequest } from '../src/shared/requestLifecycle.js';
 import { applyFilters, toggleExactFilter, toggleTabColumnFilter } from '../src/shared/filters.js';
-import { classifySql, runsReadOnly } from '../src/shared/sqlClassifier.js';
-import type {
-  ActionClassification,
-  AppStateSnapshot,
-  CommandInstruction,
-  CommandResult,
-  CommandSubmitRequest,
-  CommandTab,
-  FilterRule,
-  PgsqlSubmitRequest,
-  PgsqlTab,
-  ProfileSummary,
-  ProxyResponse,
-  ProxyTab,
+import { classifySql, isSingleStatement, runsReadOnly } from '../src/shared/sqlClassifier.js';
+import {
+  BLIND_DURATIONS_MINUTES,
+  type ActionClassification,
+  type AppStateSnapshot,
+  type BlindEnabledBy,
+  type BlindOffReason,
+  type BlindLogEntry,
+  type BlindRequest,
+  type BlindRequestOutcome,
+  type BlindResponse,
+  type BlindSession,
+  type BlindSubmitRequest,
+  type CommandInstruction,
+  type CommandResult,
+  type CommandSubmitRequest,
+  type CommandTab,
+  type FilterRule,
+  type PgsqlSubmitRequest,
+  type PgsqlTab,
+  type ProfileSummary,
+  type ProxyResponse,
+  type ProxyTab,
 } from '../src/shared/types.js';
+import { BLIND_TIMEOUT_MS, blindErrorResponse, blindRejected, serializeBlindResponse } from './blind.js';
 import { passwordPromptReason, profileEngine, setSessionPassword } from './environments.js';
 import { listProfiles, resolveConnection } from './pgadmin.js';
 import { inspectStructure } from './pgsql.js';
-import { runQuery } from './queryRunner.js';
+import { countRows, runQuery } from './queryRunner.js';
 import { loadFilters, saveFilters } from './store.js';
 
 export class DoubleConfirmationRequiredError extends Error {
@@ -32,6 +42,35 @@ export class SensitiveOutputConfirmationRequiredError extends Error {
   constructor() {
     super('sensitive_output_confirmation_required');
   }
+}
+
+/** The agent asked for blind mode after a human switched it off in the UI; only a human can switch it back on. */
+export class BlindSwitchedOffByHumanError extends Error {
+  constructor() {
+    super('blind_off_by_human: a person switched blind mode off in the UI; only a person can switch it on again there');
+  }
+}
+
+export class BlindRequestNotFoundError extends Error {
+  constructor() {
+    super('blind_request_not_found');
+  }
+}
+
+const BLIND_LOG_LIMIT = 200;
+
+interface PendingBlindRequest {
+  id: string;
+  minutes: number;
+  requestedAt: number;
+  settle(outcome: BlindRequestOutcome): void;
+}
+
+interface ActiveBlindSession {
+  enabledAt: number;
+  expiresAt: number;
+  enabledBy: BlindEnabledBy;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 type CommandInstructionWithoutSeq =
@@ -53,6 +92,11 @@ export class ProxyService {
   private readonly pgsqlWaiters = new Map<string, (response: ProxyResponse) => void>();
   private readonly commandInstructions = new Map<string, CommandInstruction>();
   private readonly commandSequences = new Map<string, number>();
+  private blindSession: ActiveBlindSession | undefined;
+  private blindOffReason: BlindOffReason | undefined;
+  private blindRequest: PendingBlindRequest | undefined;
+  private readonly blindQueues = new Map<string, Promise<unknown>>();
+  private blindLog: BlindLogEntry[] = [];
 
   snapshot(): AppStateSnapshot {
     return {
@@ -62,6 +106,9 @@ export class ProxyService {
       profiles: this.profiles,
       attentionSeq: this.attentionSeq,
       attentionTabId: this.attentionTabId,
+      blindSession: this.blindStatus(),
+      blindRequest: this.pendingBlindRequest(),
+      blindLog: this.blindLog,
     };
   }
 
@@ -347,6 +394,7 @@ export class ProxyService {
 
   /** Cancels every open request so waiting agents hear about it before the server stops. */
   cancelAllOpen(): { cancelled: number; commands: number } {
+    this.settleBlindRequest(this.blindRequest?.id, 'cancelled');
     let cancelled = 0;
     let commands = 0;
     for (const tab of [...this.tabs]) {
@@ -395,6 +443,172 @@ export class ProxyService {
   }
 
   inspect = inspectStructure;
+
+  /**
+   * Opens a time-limited blind window for every profile and database. Only a human opens it: from the UI
+   * directly, or by confirming the agent's request (`requestBlind`). Re-enabling restarts the window with
+   * the new duration.
+   */
+  enableBlind(minutes: number, enabledBy: BlindEnabledBy): BlindSession {
+    if (!isBlindDuration(minutes)) throw new Error('Unsupported blind mode duration.');
+    this.clearBlindSession();
+    const enabledAt = Date.now();
+    const expiresAt = enabledAt + minutes * 60_000;
+    const timer = setTimeout(() => this.disableBlind('expired'), expiresAt - enabledAt);
+    timer.unref?.();
+    this.blindSession = { enabledAt, expiresAt, enabledBy, timer };
+    this.blindOffReason = undefined;
+    // A human who opens the window directly has answered any request still waiting.
+    if (enabledBy === 'ui') this.settleBlindRequest(this.blindRequest?.id, 'cancelled');
+    this.broadcast();
+    return this.blindStatus()!;
+  }
+
+  /**
+   * The agent's `proxydiablo blind on`: it asks for a window, and a human confirms or declines it in the UI,
+   * seeing the duration. The agent cannot open a window on its own. After a human switched blind mode off in
+   * the UI, the agent cannot even ask until a human switches it on again there. A newer request replaces a
+   * waiting one, which ends as `cancelled`.
+   */
+  requestBlind(minutes: number): { id: string; decision: Promise<BlindRequestOutcome> } {
+    if (!isBlindDuration(minutes)) throw new Error('Unsupported blind mode duration.');
+    if (this.blindLastOff() === 'ui') throw new BlindSwitchedOffByHumanError();
+    this.settleBlindRequest(this.blindRequest?.id, 'cancelled');
+    const id = this.makeId('blind-request');
+    let settle!: (outcome: BlindRequestOutcome) => void;
+    const decision = new Promise<BlindRequestOutcome>((resolve) => { settle = resolve; });
+    this.blindRequest = { id, minutes, requestedAt: Date.now(), settle };
+    this.broadcast();
+    return { id, decision };
+  }
+
+  /** A human confirms the agent's request in the UI, which opens the window for the requested duration. */
+  confirmBlindRequest(id: string): BlindSession {
+    const request = this.blindRequest;
+    if (!request || request.id !== id) throw new BlindRequestNotFoundError();
+    this.blindRequest = undefined;
+    const session = this.enableBlind(request.minutes, 'cli');
+    request.settle('confirmed');
+    return session;
+  }
+
+  declineBlindRequest(id: string): void {
+    if (!this.blindRequest || this.blindRequest.id !== id) throw new BlindRequestNotFoundError();
+    this.settleBlindRequest(id, 'declined');
+  }
+
+  /** The agent stopped waiting (its CLI exited or timed out), so its request leaves the UI. */
+  cancelBlindRequest(id: string): void {
+    this.settleBlindRequest(id, 'cancelled');
+  }
+
+  disableBlind(reason: BlindOffReason): void {
+    if (!this.clearBlindSession()) return;
+    this.blindOffReason = reason;
+    this.broadcast();
+  }
+
+  /** Why the last blind window ended. After `ui`, the agent cannot ask for a new window. */
+  blindLastOff(): BlindOffReason | null {
+    return this.blindSession ? null : this.blindOffReason ?? null;
+  }
+
+  /** The active blind window, or null when blind mode is off. */
+  blindStatus(): BlindSession | null {
+    const session = this.blindSession;
+    if (!session || session.expiresAt <= Date.now()) return null;
+    return {
+      enabledAt: new Date(session.enabledAt).toISOString(),
+      expiresAt: new Date(session.expiresAt).toISOString(),
+      enabledBy: session.enabledBy,
+    };
+  }
+
+  /**
+   * Runs one read without human review and returns only a row count. Never throws: every outcome,
+   * including unexpected failures, goes through serializeBlindResponse, which admits only an integer,
+   * a closed reason or a SQLSTATE code.
+   */
+  async runBlind(request: BlindSubmitRequest): Promise<BlindResponse> {
+    let response: BlindResponse;
+    try {
+      // One blind query at a time per profile, so an unattended investigation cannot pile load on a database.
+      const previous = this.blindQueues.get(request.profile) ?? Promise.resolve();
+      const run = previous.then(() => this.executeBlind(request));
+      const settled = run.catch(() => undefined);
+      this.blindQueues.set(request.profile, settled);
+      void settled.then(() => {
+        if (this.blindQueues.get(request.profile) === settled) this.blindQueues.delete(request.profile);
+      });
+      response = serializeBlindResponse(await run);
+    } catch {
+      response = serializeBlindResponse(undefined);
+    }
+    this.recordBlind(request, response);
+    return response;
+  }
+
+  private async executeBlind(request: BlindSubmitRequest): Promise<BlindResponse> {
+    const { profile, database, sql } = request;
+    if (!this.isBlindActive()) return blindRejected('blind_not_enabled');
+    const engine = profileEngine(profile);
+    if (!isSingleStatement(sql, engine)) return blindRejected('single_statement_required');
+    if (classifySql(sql, engine) !== 'read') return blindRejected('read_only');
+
+    let rowCount: number;
+    try {
+      const connection = await resolveConnection(profile, database);
+      rowCount = await countRows(connection, sql, BLIND_TIMEOUT_MS);
+    } catch (error) {
+      if (!this.isBlindActive()) return blindRejected('blind_not_enabled');
+      if (passwordPromptReason(profile, error)) return { status: 'blind_error', reason: 'password_required' };
+      return blindErrorResponse(error);
+    }
+    // A human who switches blind mode off mid-query also withholds that query's count.
+    if (!this.isBlindActive()) return blindRejected('blind_not_enabled');
+    return { status: 'blind_result', rowCount };
+  }
+
+  private pendingBlindRequest(): BlindRequest | null {
+    const request = this.blindRequest;
+    if (!request) return null;
+    return { id: request.id, minutes: request.minutes, requestedAt: new Date(request.requestedAt).toISOString() };
+  }
+
+  private settleBlindRequest(id: string | undefined, outcome: BlindRequestOutcome): void {
+    const request = this.blindRequest;
+    if (!request || request.id !== id) return;
+    this.blindRequest = undefined;
+    request.settle(outcome);
+    this.broadcast();
+  }
+
+  private isBlindActive(): boolean {
+    return Boolean(this.blindSession && this.blindSession.expiresAt > Date.now());
+  }
+
+  private clearBlindSession(): boolean {
+    const session = this.blindSession;
+    if (!session) return false;
+    clearTimeout(session.timer);
+    this.blindSession = undefined;
+    return true;
+  }
+
+  /** The audit log keeps the request and the already-serialized response; rows never exist here. */
+  private recordBlind(request: BlindSubmitRequest, response: BlindResponse): void {
+    const entry: BlindLogEntry = {
+      id: this.makeId('blind'),
+      at: new Date().toISOString(),
+      profile: request.profile,
+      database: request.database,
+      description: request.description,
+      sql: request.sql,
+      response,
+    };
+    this.blindLog = [entry, ...this.blindLog].slice(0, BLIND_LOG_LIMIT);
+    this.broadcast();
+  }
 
   /** environments.json may have changed the profile's engine since the SQL was classified. */
   private refreshEngine(tabId: string): void {
@@ -500,4 +714,8 @@ function isClassification(value: string): value is ActionClassification {
 
 function safeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isBlindDuration(minutes: number): boolean {
+  return (BLIND_DURATIONS_MINUTES as readonly number[]).includes(minutes);
 }

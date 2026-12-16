@@ -98,10 +98,32 @@ export function runsReadOnly(tab: { detectedClassification: SqlClassification; r
   return tab.readOnlyOverride ?? tab.detectedClassification === 'read';
 }
 
+/**
+ * True when the SQL is exactly one statement, with no setup statements before it. Blind mode requires
+ * this so a script cannot change session settings (such as the statement timeout) before its query.
+ * MySQL must agree under every lexing mode, and executable comments never count as a single statement.
+ */
+export function isSingleStatement(sql: string, engine: DatabaseEngine = 'postgresql'): boolean {
+  if (engine !== 'mysql') return splitStatements(stripCommentsAndStrings(sql).trim()).length === 1;
+  for (const singleQuoteBackslash of [true, false]) {
+    for (const doubleQuoteBackslash of [true, false]) {
+      const lexed = stripMysqlCommentsAndStrings(sql, singleQuoteBackslash, doubleQuoteBackslash);
+      if (lexed.executableComment || splitStatements(lexed.text.trim()).length !== 1) return false;
+    }
+  }
+  return true;
+}
+
 export function isWriteLike(classification: SqlClassification): boolean {
   return classification !== 'read';
 }
 
+/**
+ * PostgreSQL lexing. It must split statements exactly where the server does, so every construct that can
+ * hide a ';' is followed as the server reads it: nested block comments, '' strings, E'' strings with
+ * backslash escapes, "" identifiers and dollar quotes. A '$' right after an identifier character is part
+ * of that identifier (`x$a$`), not the start of a dollar quote.
+ */
 function stripCommentsAndStrings(sql: string): string {
   let out = '';
   let i = 0;
@@ -114,21 +136,35 @@ function stripCommentsAndStrings(sql: string): string {
       continue;
     }
     if (ch === '/' && next === '*') {
+      let depth = 1;
       i += 2;
-      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1;
-      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (sql[i] === '*' && sql[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else i += 1;
+      }
       out += ' ';
       continue;
     }
-    if (ch === "'") {
-      out += "''";
+    if (ch === "'" || ch === '"') {
+      // E'...' (and e'...') strings take backslash escapes; the E must start a token, not end an identifier.
+      const backslash = ch === "'" && /[eE]/.test(sql[i - 1] ?? '') && !isIdentifierChar(sql[i - 2]);
+      out += ch + ch;
       i += 1;
       while (i < sql.length) {
-        if (sql[i] === "'" && sql[i + 1] === "'") {
+        if (backslash && sql[i] === '\\') {
           i += 2;
           continue;
         }
-        if (sql[i] === "'") {
+        if (sql[i] === ch && sql[i + 1] === ch) {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === ch) {
           i += 1;
           break;
         }
@@ -136,8 +172,8 @@ function stripCommentsAndStrings(sql: string): string {
       }
       continue;
     }
-    if (ch === '$') {
-      const tag = sql.slice(i).match(/^\$[a-zA-Z_][a-zA-Z0-9_]*\$|^\$\$/)?.[0];
+    if (ch === '$' && !isIdentifierChar(sql[i - 1])) {
+      const tag = sql.slice(i).match(/^\$[a-zA-Z_\u0080-\uffff][a-zA-Z0-9_\u0080-\uffff]*\$|^\$\$/)?.[0];
       if (tag) {
         out += tag;
         i += tag.length;
@@ -150,6 +186,11 @@ function stripCommentsAndStrings(sql: string): string {
     i += 1;
   }
   return out;
+}
+
+/** PostgreSQL identifier continuation characters, which include '$' and every non-ASCII character. */
+function isIdentifierChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_$\u0080-\uffff]/.test(ch);
 }
 
 /**
