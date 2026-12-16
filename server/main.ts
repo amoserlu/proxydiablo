@@ -19,6 +19,8 @@ import { openBrowser } from './browser.js';
 import { watchEnvironments } from './environments.js';
 import { bridgePath, clientDirectory, configDirectory } from './paths.js';
 import {
+  BlindRequestNotFoundError,
+  BlindSwitchedOffByHumanError,
   DoubleConfirmationRequiredError,
   ProxyService,
   SensitiveOutputConfirmationRequiredError,
@@ -30,7 +32,7 @@ const browserUrl = process.env.PROXYDIABLO_URL ?? `http://localhost:${port}/`;
 const token = crypto.randomBytes(24).toString('hex');
 const cookieName = 'proxydiablo_session';
 const service = new ProxyService();
-/** Duration of a blind window the agent opens with `proxydiablo blind on` when it passes no --minutes. */
+/** Duration of the blind window the agent asks for with `proxydiablo blind on` when it passes no --minutes. */
 const DEFAULT_CLI_BLIND_MINUTES = 30;
 const allowedHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`, 'localhost:5173', '127.0.0.1:5173']);
 const allowedOrigins = new Set([
@@ -107,7 +109,17 @@ const server = http.createServer(async (request, response) => {
       if (!(BLIND_DURATIONS_MINUTES as readonly number[]).includes(minutes)) {
         throw new HttpError(400, `minutes must be one of ${BLIND_DURATIONS_MINUTES.join(', ')}`);
       }
-      sendJson(response, 200, { ok: true, data: { blindSession: service.enableBlind(minutes, 'cli') } });
+      // The agent only asks; the window opens when a human confirms the request in the UI.
+      const pending = service.requestBlind(minutes);
+      response.on('close', () => {
+        if (!response.writableFinished) service.cancelBlindRequest(pending.id);
+      });
+      if (!service.hasUiClients()) openBrowser(browserUrl);
+      const outcome = await pending.decision;
+      sendJson(response, 200, {
+        ok: true,
+        data: { request: outcome, blindSession: service.blindStatus(), lastOff: service.blindLastOff() },
+      });
       return;
     }
     if (url.pathname === '/blind/disable' && request.method === 'POST') {
@@ -149,7 +161,10 @@ const server = http.createServer(async (request, response) => {
   } catch (error) {
     const status = error instanceof HttpError
       ? error.status
-      : error instanceof DoubleConfirmationRequiredError || error instanceof SensitiveOutputConfirmationRequiredError
+      : error instanceof DoubleConfirmationRequiredError
+        || error instanceof SensitiveOutputConfirmationRequiredError
+        || error instanceof BlindSwitchedOffByHumanError
+        || error instanceof BlindRequestNotFoundError
         ? 409
         : 500;
     sendJson(response, status, { ok: false, error: safeError(error) });
@@ -255,6 +270,14 @@ async function handleUiRequest(request: http.IncomingMessage, response: http.Ser
 
   if (url.pathname === '/api/blind/enable' && request.method === 'POST') {
     service.enableBlind(Number(body.minutes), 'ui');
+    sendJson(response, 200, { ok: true });
+    return;
+  }
+  const blindRequestMatch = url.pathname.match(/^\/api\/blind\/requests\/([^/]+)\/(confirm|decline)$/);
+  if (blindRequestMatch && request.method === 'POST') {
+    const id = decodeURIComponent(blindRequestMatch[1]);
+    if (blindRequestMatch[2] === 'confirm') service.confirmBlindRequest(id);
+    else service.declineBlindRequest(id);
     sendJson(response, 200, { ok: true });
     return;
   }

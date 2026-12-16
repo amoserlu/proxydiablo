@@ -9,6 +9,8 @@ import {
   type BlindEnabledBy,
   type BlindOffReason,
   type BlindLogEntry,
+  type BlindRequest,
+  type BlindRequestOutcome,
   type BlindResponse,
   type BlindSession,
   type BlindSubmitRequest,
@@ -42,7 +44,27 @@ export class SensitiveOutputConfirmationRequiredError extends Error {
   }
 }
 
+/** The agent asked for blind mode after a human switched it off in the UI; only a human can switch it back on. */
+export class BlindSwitchedOffByHumanError extends Error {
+  constructor() {
+    super('blind_off_by_human: a person switched blind mode off in the UI; only a person can switch it on again there');
+  }
+}
+
+export class BlindRequestNotFoundError extends Error {
+  constructor() {
+    super('blind_request_not_found');
+  }
+}
+
 const BLIND_LOG_LIMIT = 200;
+
+interface PendingBlindRequest {
+  id: string;
+  minutes: number;
+  requestedAt: number;
+  settle(outcome: BlindRequestOutcome): void;
+}
 
 interface ActiveBlindSession {
   enabledAt: number;
@@ -72,6 +94,7 @@ export class ProxyService {
   private readonly commandSequences = new Map<string, number>();
   private blindSession: ActiveBlindSession | undefined;
   private blindOffReason: BlindOffReason | undefined;
+  private blindRequest: PendingBlindRequest | undefined;
   private readonly blindQueues = new Map<string, Promise<unknown>>();
   private blindLog: BlindLogEntry[] = [];
 
@@ -84,6 +107,7 @@ export class ProxyService {
       attentionSeq: this.attentionSeq,
       attentionTabId: this.attentionTabId,
       blindSession: this.blindStatus(),
+      blindRequest: this.pendingBlindRequest(),
       blindLog: this.blindLog,
     };
   }
@@ -370,6 +394,7 @@ export class ProxyService {
 
   /** Cancels every open request so waiting agents hear about it before the server stops. */
   cancelAllOpen(): { cancelled: number; commands: number } {
+    this.settleBlindRequest(this.blindRequest?.id, 'cancelled');
     let cancelled = 0;
     let commands = 0;
     for (const tab of [...this.tabs]) {
@@ -420,12 +445,12 @@ export class ProxyService {
   inspect = inspectStructure;
 
   /**
-   * Opens a time-limited blind window for every profile and database. A human enables it from the UI, or the
-   * agent from the CLI (`proxydiablo blind on`) when the user asked it to work in blind mode. Re-enabling
-   * restarts the window with the new duration.
+   * Opens a time-limited blind window for every profile and database. Only a human opens it: from the UI
+   * directly, or by confirming the agent's request (`requestBlind`). Re-enabling restarts the window with
+   * the new duration.
    */
   enableBlind(minutes: number, enabledBy: BlindEnabledBy): BlindSession {
-    if (!(BLIND_DURATIONS_MINUTES as readonly number[]).includes(minutes)) throw new Error('Unsupported blind mode duration.');
+    if (!isBlindDuration(minutes)) throw new Error('Unsupported blind mode duration.');
     this.clearBlindSession();
     const enabledAt = Date.now();
     const expiresAt = enabledAt + minutes * 60_000;
@@ -433,8 +458,48 @@ export class ProxyService {
     timer.unref?.();
     this.blindSession = { enabledAt, expiresAt, enabledBy, timer };
     this.blindOffReason = undefined;
+    // A human who opens the window directly has answered any request still waiting.
+    if (enabledBy === 'ui') this.settleBlindRequest(this.blindRequest?.id, 'cancelled');
     this.broadcast();
     return this.blindStatus()!;
+  }
+
+  /**
+   * The agent's `proxydiablo blind on`: it asks for a window, and a human confirms or declines it in the UI,
+   * seeing the duration. The agent cannot open a window on its own. After a human switched blind mode off in
+   * the UI, the agent cannot even ask until a human switches it on again there. A newer request replaces a
+   * waiting one, which ends as `cancelled`.
+   */
+  requestBlind(minutes: number): { id: string; decision: Promise<BlindRequestOutcome> } {
+    if (!isBlindDuration(minutes)) throw new Error('Unsupported blind mode duration.');
+    if (this.blindLastOff() === 'ui') throw new BlindSwitchedOffByHumanError();
+    this.settleBlindRequest(this.blindRequest?.id, 'cancelled');
+    const id = this.makeId('blind-request');
+    let settle!: (outcome: BlindRequestOutcome) => void;
+    const decision = new Promise<BlindRequestOutcome>((resolve) => { settle = resolve; });
+    this.blindRequest = { id, minutes, requestedAt: Date.now(), settle };
+    this.broadcast();
+    return { id, decision };
+  }
+
+  /** A human confirms the agent's request in the UI, which opens the window for the requested duration. */
+  confirmBlindRequest(id: string): BlindSession {
+    const request = this.blindRequest;
+    if (!request || request.id !== id) throw new BlindRequestNotFoundError();
+    this.blindRequest = undefined;
+    const session = this.enableBlind(request.minutes, 'cli');
+    request.settle('confirmed');
+    return session;
+  }
+
+  declineBlindRequest(id: string): void {
+    if (!this.blindRequest || this.blindRequest.id !== id) throw new BlindRequestNotFoundError();
+    this.settleBlindRequest(id, 'declined');
+  }
+
+  /** The agent stopped waiting (its CLI exited or timed out), so its request leaves the UI. */
+  cancelBlindRequest(id: string): void {
+    this.settleBlindRequest(id, 'cancelled');
   }
 
   disableBlind(reason: BlindOffReason): void {
@@ -443,7 +508,7 @@ export class ProxyService {
     this.broadcast();
   }
 
-  /** Why the last blind window ended, so the agent does not re-enable a window the human switched off. */
+  /** Why the last blind window ended. After `ui`, the agent cannot ask for a new window. */
   blindLastOff(): BlindOffReason | null {
     return this.blindSession ? null : this.blindOffReason ?? null;
   }
@@ -502,6 +567,20 @@ export class ProxyService {
     // A human who switches blind mode off mid-query also withholds that query's count.
     if (!this.isBlindActive()) return blindRejected('blind_not_enabled');
     return { status: 'blind_result', rowCount };
+  }
+
+  private pendingBlindRequest(): BlindRequest | null {
+    const request = this.blindRequest;
+    if (!request) return null;
+    return { id: request.id, minutes: request.minutes, requestedAt: new Date(request.requestedAt).toISOString() };
+  }
+
+  private settleBlindRequest(id: string | undefined, outcome: BlindRequestOutcome): void {
+    const request = this.blindRequest;
+    if (!request || request.id !== id) return;
+    this.blindRequest = undefined;
+    request.settle(outcome);
+    this.broadcast();
   }
 
   private isBlindActive(): boolean {
@@ -635,4 +714,8 @@ function isClassification(value: string): value is ActionClassification {
 
 function safeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isBlindDuration(minutes: number): boolean {
+  return (BLIND_DURATIONS_MINUTES as readonly number[]).includes(minutes);
 }

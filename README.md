@@ -14,7 +14,7 @@ Proxy Diablo is a localhost-only, human-in-the-loop proxy for PostgreSQL, MySQL/
 - Command output is captured silently and never written to service logs.
 - SQL results support automatic sensitive-column filtering.
 - Results are returned only after an explicit sensitive-data confirmation.
-- Optional **blind mode**: once enabled (from the UI, or by the agent with `proxydiablo blind on`), reads on every profile run unreviewed and return only a row count (see below).
+- Optional **blind mode**: once a human enables it (from the UI, or by confirming the agent's `proxydiablo blind on`), reads on every profile run unreviewed and return only a row count (see below).
 - Each request executes once. After execution, inputs are locked and only the reviewed output can be sent. Submit a new request to run again.
 - Failed SQL requests offer **Send error + SQL** with an exact preview and sensitive-data confirmation. The CLI returns structured JSON and exits with code 1.
 - **Cancel with explanation** lets the reviewer request a safer or narrower revision.
@@ -157,15 +157,17 @@ proxydiablo pgsql submit "<profile>" "<database>" \
 
 ### Blind mode
 
-For autonomous investigations, blind mode can be enabled for 15, 30 or 60 minutes. It covers every profile and database. A human enables it from the **Blind mode** button in the UI, or the agent enables it itself when the user asks it to work in blind mode:
+For autonomous investigations, blind mode can be enabled for 15, 30 or 60 minutes. It covers every profile and database. Only a human opens it: from the **Blind mode** button in the UI, or by confirming the agent's request when the user asks it to work in blind mode:
 
 ```bash
-proxydiablo blind on [--minutes 15|30|60]   # default 30; {"blind":"on","enabledBy":"cli","expiresAt":"..."}
+proxydiablo blind on [--minutes 15|30|60]   # default 30; waits for the human, then
+                                            # {"blind":"on","enabledBy":"cli","expiresAt":"...","request":"confirmed"}
+                                            # or {"blind":"off","request":"declined"} (exit 1)
 proxydiablo blind status                    # {"blind":"off"} or the active window
 proxydiablo blind off
 ```
 
-The UI header highlights the active window and shows whether the agent enabled it; the human can disable it at any time. While it is active, the agent runs single read-only statements without approval. It receives only the row count:
+`blind on` opens the blind mode panel with the requested duration and a **Confirm** / **Decline** choice. After a human disables blind mode in the UI, `blind on` is refused (`blind_off_by_human`) until a human enables it again there. The UI header highlights the active window and shows whether the agent asked for it; the human can disable it at any time. While it is active, the agent runs single read-only statements without approval. It receives only the row count:
 
 ```bash
 proxydiablo pgsql blind "<profile>" "<database>" \

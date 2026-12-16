@@ -240,7 +240,8 @@ async function pgsqlBlind(args) {
 
 /**
  * Blind mode switch for every profile and database. The agent runs `blind on` when the user asks it to work
- * in blind mode; the UI shows the window as enabled by the agent and the human can switch it off at any time.
+ * in blind mode: it asks for a window and waits until a human confirms or declines it in the UI. The human
+ * can switch it off at any time; after that, only the human can switch it on again.
  */
 async function blindMode(action, args) {
   const usage = 'Usage: proxydiablo blind on [--minutes 15|30|60] | off | status';
@@ -250,7 +251,7 @@ async function blindMode(action, args) {
     const { options, positional } = parseOptions(args, new Set(['--minutes']));
     if (positional.length) throw new Error(usage);
     const body = options['--minutes'] === undefined ? {} : { minutes: Number(options['--minutes']) };
-    response = await request('POST', '/blind/enable', body, 1000 * 60);
+    response = await request('POST', '/blind/enable', body, 1000 * 60 * 60 * 6);
   } else if ((action === 'off' || action === 'disable') && !args.length) {
     response = await request('POST', '/blind/disable', {}, 1000 * 60);
   } else if (action === 'status' && !args.length) {
@@ -258,9 +259,13 @@ async function blindMode(action, args) {
   } else throw new Error(usage);
   const session = response.data?.blindSession;
   const lastOff = ['expired', 'ui', 'cli'].includes(response.data?.lastOff) ? response.data.lastOff : undefined;
+  const outcome = ['confirmed', 'declined', 'cancelled'].includes(response.data?.request) ? response.data.request : undefined;
+  const requestOutcome = outcome ? { request: outcome } : {};
   console.log(JSON.stringify(session
-    ? { blind: 'on', enabledBy: session.enabledBy, expiresAt: session.expiresAt }
-    : { blind: 'off', ...(lastOff ? { lastOff } : {}) }));
+    ? { blind: 'on', enabledBy: session.enabledBy, expiresAt: session.expiresAt, ...requestOutcome }
+    : { blind: 'off', ...requestOutcome, ...(lastOff ? { lastOff } : {}) }));
+  // `blind on` fails unless a human confirmed it; a declined request leaves any window already open as it was.
+  if ((action === 'on' || action === 'enable') && outcome !== 'confirmed') process.exitCode = 1;
 }
 
 async function pgsqlInspect(args) {

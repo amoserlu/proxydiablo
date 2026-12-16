@@ -62,6 +62,8 @@ export const api = {
   quickFilter: (columnName: string) => request('POST', '/api/filters/quick', { columnName }),
   enableBlind: (minutes: number) => request('POST', '/api/blind/enable', { minutes }),
   disableBlind: () => request('POST', '/api/blind/disable', {}),
+  confirmBlindRequest: (id: string) => request('POST', `/api/blind/requests/${encodeURIComponent(id)}/confirm`, {}),
+  declineBlindRequest: (id: string) => request('POST', `/api/blind/requests/${encodeURIComponent(id)}/decline`, {}),
   toggleTabColumnFilter: (tabId: string, columnName: string) =>
     request('POST', tabRoute(tabId, 'column-filter'), { columnName }),
   onState(callback: (state: AppStateSnapshot) => void, onError?: () => void): () => void {

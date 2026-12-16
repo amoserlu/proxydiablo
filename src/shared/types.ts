@@ -115,11 +115,26 @@ export interface AppStateSnapshot {
   attentionSeq: number;
   attentionTabId?: string;
   blindSession: BlindSession | null;
+  blindRequest: BlindRequest | null;
   blindLog: BlindLogEntry[];
 }
 
-/** Who opened the blind window: a human in the UI, or the agent through the CLI. */
+/**
+ * Who opened the blind window: a human in the UI, or the agent through the CLI. A window the agent asked for
+ * is still confirmed by a human in the UI; `cli` records who asked.
+ */
 export type BlindEnabledBy = 'ui' | 'cli';
+
+/** The agent's request to open a blind window (`proxydiablo blind on`), waiting for a human in the UI. */
+export interface BlindRequest {
+  id: string;
+  minutes: number;
+  requestedAt: string;
+}
+
+/** What happened to the agent's request: a human confirmed or declined it, or it ended unanswered. */
+export const BLIND_REQUEST_OUTCOMES = ['confirmed', 'declined', 'cancelled'] as const;
+export type BlindRequestOutcome = typeof BLIND_REQUEST_OUTCOMES[number];
 
 /** How the last blind window ended: it expired, or the human (ui) or the agent (cli) switched it off. */
 export type BlindOffReason = 'expired' | 'ui' | 'cli';

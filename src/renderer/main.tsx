@@ -29,6 +29,7 @@ import type {
   AppStateSnapshot,
   BlindLogEntry,
   BlindResponse,
+  BlindRequest,
   BlindSession,
   CommandResult,
   CommandTab,
@@ -52,6 +53,7 @@ function App() {
     profiles: [],
     attentionSeq: 0,
     blindSession: null,
+    blindRequest: null,
     blindLog: [],
   });
   const [showFilters, setShowFilters] = useState(false);
@@ -87,6 +89,12 @@ function App() {
     () => state.tabs.find((tab) => tab.id === state.activeTabId) ?? state.tabs[0],
     [state.activeTabId, state.tabs],
   );
+
+  // The agent's request for blind mode opens the panel, where the human confirms or declines it.
+  const blindRequestId = state.blindRequest?.id;
+  useEffect(() => {
+    if (blindRequestId) setShowBlind(true);
+  }, [blindRequestId]);
 
   useEffect(() => {
     if (!state.attentionSeq || !state.attentionTabId) return;
@@ -126,11 +134,13 @@ function App() {
           <Plus size={16} /> New SQL tab
         </button>
         <button
-          className={`blind-toggle ${state.blindSession ? 'on' : ''}`}
+          className={`blind-toggle ${state.blindSession ? 'on' : ''} ${state.blindRequest ? 'requested' : ''}`}
           title="Blind mode: unreviewed reads that return only a row count"
           onClick={() => setShowBlind(true)}
         >
-          <EyeOff size={16} /> {state.blindSession ? `Blind mode · on${state.blindSession.enabledBy === 'cli' ? ' (agent)' : ''}` : 'Blind mode'}
+          <EyeOff size={16} /> {state.blindSession
+            ? `Blind mode · on${state.blindSession.enabledBy === 'cli' ? ' (agent)' : ''}`
+            : state.blindRequest ? 'Blind mode · agent asks' : 'Blind mode'}
         </button>
         <NotificationToggles state={state} />
         <button className="header-icon" title="Stop the Proxy Diablo server" onClick={() => setConfirmStop(true)}>
@@ -206,6 +216,7 @@ function App() {
         <BlindManager
           profiles={state.profiles}
           session={state.blindSession}
+          pendingRequest={state.blindRequest}
           log={state.blindLog}
           onClose={() => setShowBlind(false)}
         />
@@ -1144,11 +1155,13 @@ function FilterManager({ filters, onClose }: { filters: FilterRule[]; onClose():
 function BlindManager({
   profiles,
   session,
+  pendingRequest,
   log,
   onClose,
 }: {
   profiles: ProfileSummary[];
   session: BlindSession | null;
+  pendingRequest: BlindRequest | null;
   log: BlindLogEntry[];
   onClose(): void;
 }) {
@@ -1177,9 +1190,23 @@ function BlindManager({
         <p className="blind-explainer">
           While blind mode is on, the agent can run single read-only queries on every profile and database without your review.
           It receives only the number of rows, or an error code. Row values and error messages never leave Proxy Diablo.
-          The agent can also switch it on itself with <code>proxydiablo blind on</code> when you ask it to work in blind mode.
+          The agent can ask for it with <code>proxydiablo blind on</code> when you ask it to work in blind mode; it opens only once you confirm here.
+          If you disable it, the agent cannot ask again until you enable it yourself.
           Use it only with an agent you trust not to infer data on purpose from row counts.
         </p>
+        {pendingRequest && (
+          <div className="blind-request" role="alert">
+            <span className="blind-dot" />
+            <strong>
+              The agent asks to switch blind mode on for {pendingRequest.minutes} minutes, on every profile and database,
+              production included.
+            </strong>
+            <button className="primary-action" onClick={() => void act(() => api.confirmBlindRequest(pendingRequest.id))}>
+              Confirm {pendingRequest.minutes} min
+            </button>
+            <button onClick={() => void act(() => api.declineBlindRequest(pendingRequest.id))}>Decline</button>
+          </div>
+        )}
         <div className="blind-enable">
           <select value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>
             {BLIND_DURATIONS_MINUTES.map((value) => <option key={value} value={value}>{value} min</option>)}
@@ -1195,7 +1222,7 @@ function BlindManager({
             <div className="blind-session">
               <span className="blind-dot" />
               <strong>On for every profile</strong>
-              <span>enabled by {session.enabledBy === 'cli' ? 'the agent' : 'you'}</span>
+              <span>{session.enabledBy === 'cli' ? 'requested by the agent, confirmed by you' : 'enabled by you'}</span>
               <span>{formatRemaining(Date.parse(session.expiresAt) - now)} left</span>
               <button onClick={() => void act(() => api.disableBlind())}><Square size={14} /> Disable</button>
             </div>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bell, BellOff, Volume2, VolumeX } from 'lucide-react';
-import type { AppStateSnapshot, ProxyTab } from '../shared/types';
+import type { AppStateSnapshot, BlindRequest, ProxyTab } from '../shared/types';
 import { api } from './api';
 
 const AUDIO_KEY = 'proxydiablo:audio-notifications';
@@ -88,6 +88,26 @@ async function showBrowserNotification(tab: ProxyTab | undefined): Promise<void>
   };
 }
 
+async function showBlindRequestNotification(request: BlindRequest): Promise<void> {
+  if (browserPermission() !== 'granted') return;
+  const title = 'Proxy Diablo: the agent asks for blind mode';
+  const options: NotificationOptions = {
+    body: `${request.minutes} minutes of unreviewed reads on every profile. Confirm or decline it in Proxy Diablo.`,
+    tag: `proxydiablo-${request.id}`,
+    data: {},
+  };
+  const worker = await registerNotificationWorker();
+  if (worker) {
+    await worker.showNotification(title, options);
+    return;
+  }
+  const notification = new Notification(title, options);
+  notification.onclick = () => {
+    window.focus();
+    notification.close();
+  };
+}
+
 /** Speaker and bell toggles, both off by default, that announce each new request from an agent. */
 export function NotificationToggles({ state }: { state: AppStateSnapshot }) {
   const [audio, setAudio] = useState(() => readFlag(AUDIO_KEY));
@@ -95,6 +115,7 @@ export function NotificationToggles({ state }: { state: AppStateSnapshot }) {
   const [permission, setPermission] = useState(browserPermission);
   const initialState = useRef(state);
   const lastSeq = useRef<number | undefined>(undefined);
+  const lastBlindRequestId = useRef<string | null | undefined>(undefined);
 
   useEffect(() => {
     if (browser) void registerNotificationWorker();
@@ -137,6 +158,20 @@ export function NotificationToggles({ state }: { state: AppStateSnapshot }) {
     const tab = state.tabs.find((item) => item.id === state.attentionTabId);
     if (audio) playChime();
     if (browser) void showBrowserNotification(tab);
+  }, [state, audio, browser]);
+
+  useEffect(() => {
+    // Same baseline rule: a request already waiting on load is not announced.
+    if (state === initialState.current) return;
+    const request = state.blindRequest;
+    if (lastBlindRequestId.current === undefined) {
+      lastBlindRequestId.current = request?.id ?? null;
+      return;
+    }
+    if (!request || request.id === lastBlindRequestId.current) return;
+    lastBlindRequestId.current = request.id;
+    if (audio) playChime();
+    if (browser) void showBlindRequestNotification(request);
   }, [state, audio, browser]);
 
   function toggleAudio() {

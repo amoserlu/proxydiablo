@@ -3,7 +3,7 @@ import pg from 'pg';
 vi.mock('../server/pgadmin', () => ({ listProfiles: vi.fn(), resolveConnection: vi.fn(async () => ({ name: 'fixture' })) }));
 vi.mock('../server/queryRunner', () => ({ runQuery: vi.fn(), countRows: vi.fn() }));
 vi.mock('../server/environments', () => ({ profileEngine: vi.fn(() => 'postgresql'), passwordPromptReason: vi.fn(), setSessionPassword: vi.fn() }));
-import { ProxyService } from '../server/service';
+import { BlindRequestNotFoundError, BlindSwitchedOffByHumanError, ProxyService } from '../server/service';
 import { countRows } from '../server/queryRunner';
 import { resolveConnection } from '../server/pgadmin';
 import { passwordPromptReason, profileEngine } from '../server/environments';
@@ -57,7 +57,63 @@ describe('blind sessions', () => {
     expect(resolveConnection).toHaveBeenCalledWith('env:other', 'other_db');
   });
 
-  it('records who enabled it, and the agent can enable it from the CLI', () => {
+  it('opens a window the agent asked for only when a human confirms it, for the requested duration', async () => {
+    const service = new ProxyService();
+    const pending = service.requestBlind(15);
+    expect(service.blindStatus()).toBeNull();
+    expect(service.snapshot().blindRequest).toEqual({ id: pending.id, minutes: 15, requestedAt: expect.any(String) });
+    await expect(service.runBlind(request)).resolves.toEqual({ status: 'blind_rejected', reason: 'blind_not_enabled' });
+
+    const session = service.confirmBlindRequest(pending.id);
+    await expect(pending.decision).resolves.toBe('confirmed');
+    expect(session.enabledBy).toBe('cli');
+    expect(Date.parse(session.expiresAt) - Date.parse(session.enabledAt)).toBe(15 * 60_000);
+    expect(service.snapshot().blindRequest).toBeNull();
+    expect(countRows).not.toHaveBeenCalled();
+  });
+
+  it('ends a request as declined, cancelled when the agent stops waiting, or cancelled when replaced', async () => {
+    const service = new ProxyService();
+    const declined = service.requestBlind(30);
+    service.declineBlindRequest(declined.id);
+    await expect(declined.decision).resolves.toBe('declined');
+    expect(service.blindStatus()).toBeNull();
+    expect(() => service.confirmBlindRequest(declined.id)).toThrow(BlindRequestNotFoundError);
+
+    const abandoned = service.requestBlind(30);
+    service.cancelBlindRequest(abandoned.id);
+    await expect(abandoned.decision).resolves.toBe('cancelled');
+    expect(service.snapshot().blindRequest).toBeNull();
+
+    const first = service.requestBlind(15);
+    const second = service.requestBlind(60);
+    await expect(first.decision).resolves.toBe('cancelled');
+    expect(() => service.confirmBlindRequest(first.id)).toThrow(BlindRequestNotFoundError);
+    expect(service.snapshot().blindRequest?.id).toBe(second.id);
+
+    service.cancelAllOpen();
+    await expect(second.decision).resolves.toBe('cancelled');
+    expect(service.blindStatus()).toBeNull();
+  });
+
+  it('refuses agent requests after a human switched blind mode off, until a human switches it on again', () => {
+    const service = enabledService();
+    service.disableBlind('ui');
+    expect(() => service.requestBlind(30)).toThrow(BlindSwitchedOffByHumanError);
+    expect(service.snapshot().blindRequest).toBeNull();
+
+    service.enableBlind(15, 'ui');
+    service.disableBlind('cli');
+    expect(() => service.requestBlind(30)).not.toThrow();
+  });
+
+  it('only accepts supported durations in agent requests', () => {
+    const service = new ProxyService();
+    expect(() => service.requestBlind(5)).toThrow();
+    expect(service.snapshot().blindRequest).toBeNull();
+  });
+
+  it('records who enabled it', () => {
     const service = new ProxyService();
     const session = service.enableBlind(15, 'cli');
     expect(session.enabledBy).toBe('cli');

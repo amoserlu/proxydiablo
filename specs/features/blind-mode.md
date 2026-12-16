@@ -24,17 +24,17 @@ proxydiablo pgsql blind "<profile>" "<database>" --description "..." --sql "..."
 
 ## Activation
 - Blind mode is one global window: it covers every profile and database. There is no per-profile session.
-- A human enables it from the UI with a duration of 15, 30 or 60 minutes.
-- The agent can enable it too, when the user tells it to work in blind mode:
+- Only a human opens a window. A human enables it from the UI with a duration of 15, 30 or 60 minutes.
+- The agent can ask for one, when the user tells it to work in blind mode:
   ```bash
   proxydiablo blind on [--minutes 15|30|60]   # default 30
   proxydiablo blind status
   proxydiablo blind off
   ```
-  Each prints one JSON line: `{"blind":"on","enabledBy":"cli"|"ui","expiresAt":"..."}` or `{"blind":"off","lastOff":"expired"|"ui"|"cli"}` (`lastOff` is omitted if it was never on).
-  When a human switched it off (`lastOff: "ui"`), the agent must not re-enable it on its own.
-  Letting the agent switch it on does not widen what leaves: the response allow-list is the same. It only removes the human click, so it relies on the same non-malicious-agent assumption.
-- The UI header is highlighted while the window is active and says when the agent enabled it.
+  `blind on` creates a request and waits. The UI opens the blind mode panel (and plays the sound or shows the browser notification if those are on) with the requested duration, saying it covers every profile and database, production included, and **Confirm** / **Decline** buttons. Confirming opens the window for the requested duration with `enabledBy: cli`. A newer request replaces a waiting one; a request ends as `cancelled` if the agent stops waiting (the CLI exits or times out), the human enables blind mode directly, or the server stops.
+- After a human switched blind mode off in the UI (`lastOff: "ui"`), the server refuses `blind on` with HTTP 409 `blind_off_by_human` until a human enables it again from the UI. This is enforced by the server, not only by the skill.
+- Each command prints one JSON line: `{"blind":"on","enabledBy":"cli"|"ui","expiresAt":"..."}` or `{"blind":"off","lastOff":"expired"|"ui"|"cli"}` (`lastOff` is omitted if it was never on). `blind on` adds `"request":"confirmed"|"declined"|"cancelled"` and exits with 1 unless it is `confirmed`; a declined request leaves a window that was already open as it was.
+- The UI header is highlighted while the window is active and says when the agent asked for it. It pulses while a request waits.
 - Enabling again restarts the window with the new duration. A human can disable it at any time. It disables itself when the duration expires.
 - If blind mode is disabled while a query runs, the count is withheld and the response is `blind_not_enabled`.
 
@@ -69,14 +69,15 @@ Responses are built from an allow-list. Nothing is filtered out by a deny-list.
 `blind_not_enabled`, `single_statement_required`, `read_only`, `password_required`, `connection_failed`, `timeout`, `internal_error`.
 
 ## UI
-- A header button opens the blind mode panel. While the window is active, the button is highlighted and marked `(agent)` if the agent enabled it.
-- The panel enables blind mode for a duration and shows the active window with who enabled it, a countdown and a Disable button.
+- A header button opens the blind mode panel. While the window is active, the button is highlighted and marked `(agent)` if the agent asked for it. While an agent request waits, it reads `agent asks` and pulses, and the panel opens by itself.
+- The panel shows a waiting agent request with its duration and Confirm / Decline buttons, enables blind mode for a duration, and shows the active window with who asked for it, a countdown and a Disable button.
 - It also shows an audit log of the latest 200 blind requests: time, profile, database, description, SQL, and the serialized response.
 
 ## Acceptance
 - Without an active window, every blind request returns `blind_not_enabled` and no query runs.
 - Once enabled, blind requests on any profile and database run.
-- `proxydiablo blind on` enables it with `enabledBy: cli`; `blind off` disables it.
+- `proxydiablo blind on` does not open a window by itself: it waits until a human confirms (window open with `enabledBy: cli`) or declines (exit 1). `blind off` disables it.
+- After a human disables blind mode in the UI, `proxydiablo blind on` is refused with `blind_off_by_human` and no request reaches the UI.
 - On PostgreSQL, `select 1 as x$a$; commit; delete from t; select 1 as y$a$` is rejected as `single_statement_required`, and if sent straight to `countRows` the server refuses it with `42601` and `t` keeps its rows (`tests/pgsql-blind-integration.test.ts`, opt-in with `PROXYDIABLO_TEST_PGSQL_PORT`).
 - `select id from users` returns `{"status":"blind_result","rowCount":N}` and nothing else.
 - `select email::int from users` returns only `{"status":"blind_error","sqlState":"22P02"}`, and the email does not appear.

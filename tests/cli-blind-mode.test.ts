@@ -38,15 +38,27 @@ async function runCli(args: string[], data: unknown): Promise<{ code: unknown; s
 
 const session = { enabledAt: '2026-12-08T10:00:00.000Z', expiresAt: '2026-12-08T10:30:00.000Z', enabledBy: 'cli' };
 
-it('enables blind mode for every profile, with the server default duration', async () => {
-  const result = await runCli(['on'], { blindSession: session });
+it('asks for blind mode with the server default duration and prints the window a human confirmed', async () => {
+  const result = await runCli(['on'], { request: 'confirmed', blindSession: session, lastOff: null });
   expect(result.code).toBe(0);
   expect(result.calls).toEqual([{ method: 'POST', url: '/blind/enable', body: {} }]);
-  expect(JSON.parse(result.stdout)).toEqual({ blind: 'on', enabledBy: 'cli', expiresAt: session.expiresAt });
+  expect(JSON.parse(result.stdout)).toEqual({ blind: 'on', enabledBy: 'cli', expiresAt: session.expiresAt, request: 'confirmed' });
+});
+
+it('exits 1 when a human declines while an earlier window is still open, and says so', async () => {
+  const result = await runCli(['on'], { request: 'declined', blindSession: session, lastOff: null });
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.stdout)).toEqual({ blind: 'on', enabledBy: 'cli', expiresAt: session.expiresAt, request: 'declined' });
+});
+
+it.each(['declined', 'cancelled'])('exits 1 when the request is %s', async (outcome) => {
+  const result = await runCli(['on'], { request: outcome, blindSession: null, lastOff: null });
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.stdout)).toEqual({ blind: 'off', request: outcome });
 });
 
 it('passes --minutes through', async () => {
-  const result = await runCli(['enable', '--minutes', '60'], { blindSession: session });
+  const result = await runCli(['enable', '--minutes', '60'], { request: 'confirmed', blindSession: session });
   expect(result.calls).toEqual([{ method: 'POST', url: '/blind/enable', body: { minutes: 60 } }]);
 });
 

@@ -343,7 +343,10 @@ input:focus, select:focus { border-color: #e01a2b; }
 .blind-toggle { border-color: rgba(255, 255, 255, .55); background: transparent; color: #fff; display: inline-flex; align-items: center; gap: 6px; }
 .blind-toggle:hover:not(:disabled) { background: rgba(255, 255, 255, .14); }
 .blind-toggle.on { border-color: #fff; background: #fff; color: #e01a2b; font-weight: 700; }
+.blind-toggle.requested:not(.on) { border-color: #fff; animation: pulse 1.4s ease-in-out infinite; }
 .blind-modal { overflow: hidden; }
+.blind-request { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e01a2b; border-radius: 10px; font-size: 13.5px; }
+.blind-request strong { flex: 1; font-weight: 600; line-height: 1.4; }
 .blind-explainer { margin: 0; color: #b8aeb0; font-size: 13px; line-height: 1.5; }
 .blind-enable { display: flex; gap: 10px; }
 .blind-enable select:first-child { flex: 1; }
