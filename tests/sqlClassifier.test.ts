@@ -136,6 +136,22 @@ describe('isSingleStatement', () => {
     expect(isSingleStatement('', 'postgresql')).toBe(false);
   });
 
+  it('lexes PostgreSQL quoting the way the server splits statements', () => {
+    // A '$' after an identifier character belongs to the identifier, so `x$a$` opens no dollar quote.
+    const dollarInIdentifier = 'select 1 as x$a$; commit; delete from canary; select 1 as y$a$';
+    expect(isSingleStatement(dollarInIdentifier)).toBe(false);
+    expect(classifySql(dollarInIdentifier)).not.toBe('read');
+    expect(isSingleStatement(`select 1 as "a$b$"; delete from canary; select 1 as "c$b$"`)).toBe(false);
+    // Double-quoted identifiers and E'' strings with backslash escapes cannot hide a ';' either.
+    expect(isSingleStatement(`select 1 as "it's"; delete from canary; select 'x'`)).toBe(false);
+    expect(isSingleStatement("select E'\\''; delete from canary; select 'x'")).toBe(false);
+    expect(isSingleStatement("select 1 /* /* */ ' */; delete from canary; select '")).toBe(false);
+    // The same constructs still count as one statement when they really are one.
+    expect(isSingleStatement(`select 1 as "it's;", E'\\';' as y, $a$;$a$ as z, 1 /* /* ; */ ; */`)).toBe(true);
+    expect(isSingleStatement('select x$a$ from t where id = $1')).toBe(true);
+    expect(classifySql(`select "delete" from t`)).toBe('read');
+  });
+
   it('rejects MySQL SQL whose split depends on sql_mode or hides executable comments', () => {
     expect(isSingleStatement("select 'a\\'; select 2; -- '", 'mysql')).toBe(false);
     expect(isSingleStatement('select 1 /*! ; select 2 */', 'mysql')).toBe(false);

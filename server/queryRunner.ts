@@ -7,7 +7,10 @@ import type { ResolvedConnection } from './pgadmin.js';
 export interface QueryOptions {
   /** Server-side statement timeout for read-only queries. */
   timeoutMs?: number;
-  /** MySQL only: reject chained statements even without parameters. */
+  /**
+   * Reject chained statements on the server, not only in the classifier: MySQL disallows multiple
+   * statements, and PostgreSQL runs the SQL with the extended protocol, which accepts exactly one.
+   */
   singleStatement?: boolean;
 }
 
@@ -60,7 +63,7 @@ async function runQueryWithParams(
       await client.query('BEGIN READ ONLY');
       try {
         if (timeoutMs) await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
-        const result = await client.query(sql, params);
+        const result = await client.query(pgQueryConfig(sql, params, options.singleStatement));
         await client.query('COMMIT');
         return normalizePgResult(result, Date.now() - started);
       } catch (error) {
@@ -73,6 +76,17 @@ async function runQueryWithParams(
   } finally {
     await client.end().catch(() => undefined);
   }
+}
+
+/**
+ * With `singleStatement`, the query uses the extended protocol even without parameters: the server then
+ * refuses more than one statement (42601), whatever the classifier decided. pg supports `queryMode`, but
+ * its type definitions do not declare it yet.
+ */
+export function pgQueryConfig(sql: string, params: unknown[], singleStatement = false): pg.QueryConfig {
+  const config: pg.QueryConfig & { queryMode?: 'extended' } = { text: sql, values: params };
+  if (singleStatement) config.queryMode = 'extended';
+  return config;
 }
 
 export function normalizePgResult(result: pg.QueryResult | pg.QueryResult[], durationMs: number): QueryResult {

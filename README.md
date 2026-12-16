@@ -174,7 +174,7 @@ proxydiablo pgsql blind "<profile>" "<database>" \
 # {"status":"blind_result","rowCount":3}
 ```
 
-Row values and error messages never leave Proxy Diablo. Failures return only a SQLSTATE code (`{"status":"blind_error","sqlState":"42703"}`) or a fixed reason such as `read_only`, `single_statement_required`, `timeout` or `blind_not_enabled`. Queries run in a read-only transaction with a 30 s timeout. Each one is listed in the UI audit log. To see actual values, use a supervised `submit`.
+Row values and error messages never leave Proxy Diablo. Failures return only a SQLSTATE code (`{"status":"blind_error","sqlState":"42703"}`) or a fixed reason such as `read_only`, `single_statement_required`, `timeout` or `blind_not_enabled`. Queries run in a read-only transaction with a 30 s timeout, and the database itself refuses more than one statement. Each one is listed in the UI audit log. To see actual values, use a supervised `submit`.
 
 Blind mode assumes the agent is not malicious. It stops data from reaching the agent by accident, but a determined agent could still infer values from row counts. See [`specs/features/blind-mode.md`](specs/features/blind-mode.md).
 

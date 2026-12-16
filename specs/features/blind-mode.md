@@ -40,10 +40,10 @@ proxydiablo pgsql blind "<profile>" "<database>" --description "..." --sql "..."
 
 ## Gate (in this order)
 1. No active blind window → `blind_rejected` / `blind_not_enabled`.
-2. More than one statement, including setup statements such as `SET` or `USE` → `blind_rejected` / `single_statement_required`. MySQL must agree under every lexing mode, and executable comments are never a single statement.
+2. More than one statement, including setup statements such as `SET` or `USE` → `blind_rejected` / `single_statement_required`. MySQL must agree under every lexing mode, and executable comments are never a single statement. The PostgreSQL lexer follows the server's quoting: nested block comments, `''` and `E''` strings (with backslash escapes), `""` identifiers, and dollar quotes, where a `$` right after an identifier character belongs to the identifier.
 3. `classifySql` with the profile's engine is not `read` → `blind_rejected` / `read_only`.
 4. Otherwise the query runs in a read-only transaction with a 30 s server-side statement timeout:
-   - PostgreSQL uses `SET LOCAL statement_timeout`.
+   - PostgreSQL uses `SET LOCAL statement_timeout`, and sends the SQL with the extended query protocol even without parameters. The server then refuses more than one statement (`42601`), so the single-statement rule does not depend on the classifier: `select 1 as x$a$; commit; delete from t; select 1 as y$a$` cannot commit the read-only transaction and write. A session-level `default_transaction_read_only` is not set: behind a transaction-mode pooler such as PgBouncer it would stay on a shared server connection and affect other clients.
    - MySQL uses `max_execution_time`, and MariaDB `max_statement_time`.
    - A client-side timeout acts as a backstop.
    - MySQL connections disallow chained statements.
@@ -77,6 +77,7 @@ Responses are built from an allow-list. Nothing is filtered out by a deny-list.
 - Without an active window, every blind request returns `blind_not_enabled` and no query runs.
 - Once enabled, blind requests on any profile and database run.
 - `proxydiablo blind on` enables it with `enabledBy: cli`; `blind off` disables it.
+- On PostgreSQL, `select 1 as x$a$; commit; delete from t; select 1 as y$a$` is rejected as `single_statement_required`, and if sent straight to `countRows` the server refuses it with `42601` and `t` keeps its rows (`tests/pgsql-blind-integration.test.ts`, opt-in with `PROXYDIABLO_TEST_PGSQL_PORT`).
 - `select id from users` returns `{"status":"blind_result","rowCount":N}` and nothing else.
 - `select email::int from users` returns only `{"status":"blind_error","sqlState":"22P02"}`, and the email does not appear.
 - `delete from users` returns `read_only`. `set statement_timeout = 0; select 1` returns `single_statement_required`.
