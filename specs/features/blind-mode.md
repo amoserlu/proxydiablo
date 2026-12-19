@@ -66,7 +66,11 @@ Responses are built from an allow-list. Nothing is filtered out by a deny-list.
 - The CLI applies the same allow-list again before printing.
 
 ## Reasons
-`blind_not_enabled`, `single_statement_required`, `read_only`, `password_required`, `connection_failed`, `timeout`, `internal_error`.
+`blind_not_enabled`, `single_statement_required`, `read_only`, `password_required`, `connection_failed`, `timeout`, `internal_error`, `variables_not_allowed`.
+
+## Variables
+- Blind SQL cannot use `{{variables}}` (see `query-variables.md`). Their values are for reviewed requests only.
+- Any SQL that contains a variable, valid or malformed, returns `{ status: 'blind_rejected', reason: 'variables_not_allowed' }`. This check runs right after the blind window check, before any other gate, and nothing runs. That holds even when the variable has a value in the session.
 
 ## UI
 - A header button opens the blind mode panel. While the window is active, the button is highlighted and marked `(agent)` if the agent asked for it. While an agent request waits, it reads `agent asks` and pulses, and the panel opens by itself.
